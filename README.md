@@ -1,10 +1,14 @@
+# HomelabTV Enhanced
+
+An independent, MIT-licensed fork of [HomelabTV by TheGav179](https://github.com/TheGav179/homelabtv). The original author and contributors are credited in the project history and license.
+
 <p align="center">
   <img src="docs/logo.svg" alt="HomelabTV logo" width="400">
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheGav179/homelabtv/actions/workflows/ci.yml"><img src="https://github.com/TheGav179/homelabtv/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/TheGav179/homelabtv/releases"><img src="https://img.shields.io/github/v/release/TheGav179/homelabtv?include_prereleases&label=release" alt="Latest release"></a>
+  <a href="https://github.com/zaleon46/homelabtv/actions/workflows/ci.yml"><img src="https://github.com/zaleon46/homelabtv/actions/workflows/ci.yml/badge.svg?branch=enhanced-release" alt="CI"></a>
+  <a href="https://github.com/zaleon46/homelabtv/releases"><img src="https://img.shields.io/github/v/release/zaleon46/homelabtv?include_prereleases&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
 </p>
 
@@ -15,7 +19,7 @@ Think of it as a replacement for the manufacturer's TV app (Sony's, in particula
 <p align="center">
   <img src="docs/guide-mock.svg" alt="Timeline guide" width="760">
 </p>
-<p align="center"><sub>Illustration of the guide — the TV's protected video path blocks direct screen captures, so real screenshots are welcome contributions.</sub></p>
+<p align="center"><sub>Original upstream guide illustration. The Enhanced guide adds genre colors, compact layouts and a navigation legend.</sub></p>
 
 ## Why it's different
 
@@ -60,11 +64,23 @@ HomelabTV is proof that the TV doesn't need WAN for any of this: live video come
 - Channel rescan integration: launch the tuner's scan wizard from Settings; the channel list reloads automatically when you return
 - Server web UI for mapping physical channels to XMLTV IDs, uploading channel logos, and overriding names/posters
 
+## Enhanced guide improvements
+
+- Faster timeline preparation by caching timestamp parsing and avoiding repeated work.
+- Whole-row scrolling with channel-page navigation; the guide opens on the tuned channel.
+- Three per-TV layouts (Settings → Guide layout): Large (about 4–5 channels), Standard (about 7, default) and Compact (about 9). Actual row counts depend on the display's logical size.
+- Compact live preview and readable program descriptions.
+- Program category colors, including movies, sports, news, comedy, religious, paid programming, games, reality and talk shows. Broad or conflicting XMLTV tags are normalized; categorization depends on available source metadata and can still be imperfect.
+- Browse the available guide data (including historic listings if supplied) with 12-hour jumps and shortcuts back to the first or last channel at the current time.
+- Persistent on-screen remote-control legend.
+
+The release package `dev.homelabtv.enhanced` is separate from upstream HomelabTV and the development package `dev.homelabtv.dev`. Configure the backend URL and layout on first launch; settings do not migrate automatically between these apps.
+
 ## Requirements
 
 - **TV**: Android TV with a built-in tuner exposed through the TV Input Framework (tested on Sony Bravia with ATSC; other brands with hardware tuners should work — reports welcome). Streaming boxes without tuners will only show the guide.
-- **Server**: anything that runs Docker.
-- **Guide source**: one or more XMLTV files (WebGrab+Plus, [zap2xml](https://github.com/jef/zap2xml), or any XMLTV producer). Every `.xml` file in the data directory is parsed.
+- **Server**: anything that runs Docker. Use the backend from this fork for full genre-color support (it passes XMLTV categories to the TV). The app can still display guide data without categories.
+- **Guide source**: one or more XMLTV files (WebGrab+Plus, [zap2xml](https://github.com/jef/zap2xml), or any XMLTV producer). Every `.xml` file in the data directory is parsed. Configure your own XMLTV producer and lineup on the server; no provider credentials or listings are included in the app.
 - Optional: a free [TMDB API key](https://www.themoviedb.org/settings/api) for posters and backdrops.
 
 ## Setup
@@ -101,11 +117,11 @@ services:
 
 ### 2. App
 
-**Option A — prebuilt APK**: download the latest `homelabtv-*.apk` from [Releases](https://github.com/TheGav179/homelabtv/releases) and sideload it:
+**Option A — prebuilt APK**: download the latest `homelabtv-enhanced-*.apk` from [Releases](https://github.com/zaleon46/homelabtv/releases) and sideload it:
 
 ```bash
 adb connect <tv-ip>:5555
-adb install -r homelabtv-*.apk
+adb install -r homelabtv-enhanced-0.3.0.apk
 ```
 
 (Or use any sideloading method you like — "Downloader"-style apps on the TV work too.)
@@ -121,6 +137,10 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 On first launch the app asks for the `READ_TV_LISTINGS` permission (required to see the TV's scanned channels), then set your server URL in **Menu (Back button) → Settings**.
 
+### Release builds
+
+Public release APKs are built and signed locally with a persistent release key. The automatic upstream tag-release workflow is intentionally disabled in this fork to avoid publishing debug-signed builds. Keep the keystore and its passwords outside the repository. Set `HOMELABTV_KEYSTORE`, `HOMELABTV_KEYSTORE_PASSWORD`, `HOMELABTV_KEY_ALIAS` and `HOMELABTV_KEY_PASSWORD` in your local environment, then run `./gradlew assembleRelease --no-configuration-cache` from `android-app`. Without the release key, the output is unsigned. Verify signing before distributing the APK. A self-built APK must be signed with the same key as its installed predecessor to update it in place.
+
 ## Remote controls
 
 | Key | Action |
@@ -134,6 +154,18 @@ On first launch the app asks for the `READ_TV_LISTINGS` permission (required to 
 | GUIDE | Open/close the timeline guide (opens on the current channel) |
 | INFO | Info bar with clock; quick second press → detailed banner |
 | BACK | Close current overlay / open the side menu |
+
+### In the guide
+
+| Key | Action |
+|---|---|
+| D-pad Up / Down | Move one channel |
+| D-pad Left / Right | Browse programs in time |
+| CH + / − | Page up / down |
+| Red / Green | Back / forward 12 hours within the available guide |
+| Blue / Yellow | First / last channel at the current time |
+| OK | Select the focused program |
+| BACK | Exit the guide |
 
 When a reminded program starts, a banner appears: OK tunes to it, BACK dismisses.
 

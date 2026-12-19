@@ -10,13 +10,13 @@ android {
         applicationId = "dev.homelabtv"
         minSdk = 24
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.3.0"
     }
 
-    // Release signing comes from environment variables (set by CI from repo
-    // secrets); without them the release build falls back to the debug key so
-    // `assembleRelease` always produces an installable APK.
+    // Release signing is supplied locally through environment variables.
+    // Without a release key, leave the release APK unsigned rather than
+    // distributing an APK signed with a transient debug key.
     signingConfigs {
         val keystorePath = System.getenv("HOMELABTV_KEYSTORE")
         if (keystorePath != null) {
@@ -35,9 +35,10 @@ android {
             versionNameSuffix = "-dev"
         }
         release {
+            applicationIdSuffix = ".enhanced"
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
     compileOptions {
