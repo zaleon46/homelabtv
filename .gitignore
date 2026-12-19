@@ -14,3 +14,22 @@ backend/static/logos/
 __pycache__/
 *.pyc
 *.db
+
+# Private configuration and credentials
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+*.pem
+channels.json
+
+# Generated files
+*.apk
+*.aab
+backend/*.xml
+backend/*.xml.gz
+backend/test/

@@ -95,6 +95,32 @@ class GuideModelsTest {
     }
 
     @Test
+    fun `timeline cache parses shared timestamps only once without changing slots`() {
+        val start = "20260714120000 +0000"
+        val end = "20260714130000 +0000"
+        val programs = listOf(
+            Program("Show", start, end, null, null, null),
+            Program("Invalid", "bad time", end, null, null, null),
+        )
+        val windowStart = 1784030400000L
+        val windowEnd = windowStart + 2 * 60 * 60 * 1000L
+        val expected = buildSlots(programs, windowStart, windowEnd)
+        var calls = 0
+        val cache = XmltvTimeCache { value ->
+            calls++
+            XmltvTime.parse(value)
+        }
+        repeat(10) {
+            assertEquals(expected, buildSlots(programs, windowStart, windowEnd, cache::parse))
+        }
+        assertEquals(3, calls)
+        assertEquals(3, cache.size)
+        assertNull(cache.parse(null))
+        assertNull(cache.parse(null))
+        assertEquals(4, calls)
+    }
+
+    @Test
     fun `programAt and programAfter find current and next shows`() {
         val guide =
             ChannelGuide(

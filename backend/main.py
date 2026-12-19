@@ -261,6 +261,7 @@ async def get_enriched_guide(request: Request):
                 "episode": prog.get("episode"),
                 "episode_title": prog.get("episode_title"),
                 "flag": prog.get("flag"),
+                "categories": prog.get("categories", []),
                 "poster_url": None,
                 "backdrop_url": None,
             }

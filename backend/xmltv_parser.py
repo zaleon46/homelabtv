@@ -129,6 +129,18 @@ def parse_flag(prog):
         return "Rerun"
     return None
 
+def parse_categories(prog):
+    """Keep XMLTV categories in feed order, removing empty and duplicate tags."""
+    categories = []
+    seen = set()
+    for node in prog.findall('category'):
+        label = (node.text or '').strip()
+        key = label.casefold()
+        if label and key not in seen:
+            categories.append(label)
+            seen.add(key)
+    return categories
+
 def parse_xmltv_programs(file_path):
     """Parses an XMLTV file and extracts the programme schedules."""
     if not os.path.exists(file_path):
@@ -162,7 +174,8 @@ def parse_xmltv_programs(file_path):
                 "description": desc,
                 "episode": parse_episode(prog),
                 "episode_title": episode_title,
-                "flag": parse_flag(prog)
+                "flag": parse_flag(prog),
+                "categories": parse_categories(prog)
             })
     except Exception as e:
         print(f"Error parsing programmes from {file_path}: {e}")

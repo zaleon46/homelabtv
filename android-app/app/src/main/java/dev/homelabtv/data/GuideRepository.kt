@@ -14,6 +14,7 @@ data class GuideState(
     val isOnline: Boolean = false,
     val lastUpdatedMillis: Long? = null,
     val hasLoadedCache: Boolean = false,
+    val genreIndex: GuideGenreIndex = GuideGenreIndex.EMPTY,
 )
 
 /**
@@ -34,6 +35,7 @@ class GuideRepository(context: Context) {
             _state.value =
                 _state.value.copy(
                     channels = cached ?: emptyList(),
+                    genreIndex = cached?.let { GuideGenreIndex.build(it) } ?: GuideGenreIndex.EMPTY,
                     lastUpdatedMillis = if (cached != null) cacheFile.lastModified() else null,
                     hasLoadedCache = true,
                 )
@@ -47,6 +49,7 @@ class GuideRepository(context: Context) {
                 _state.value =
                     _state.value.copy(
                         channels = guide,
+                        genreIndex = GuideGenreIndex.build(guide),
                         isOnline = true,
                         lastUpdatedMillis = System.currentTimeMillis(),
                     )

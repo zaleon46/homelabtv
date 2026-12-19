@@ -53,10 +53,6 @@ import dev.homelabtv.theme.HomelabTVTheme
 import dev.homelabtv.theme.JellyfinBlue
 import dev.homelabtv.ui.MainViewModel
 import dev.homelabtv.ui.NumberEntryMode
-import dev.homelabtv.ui.guide.GUIDE_MINI_PLAYER_END
-import dev.homelabtv.ui.guide.GUIDE_MINI_PLAYER_HEIGHT
-import dev.homelabtv.ui.guide.GUIDE_MINI_PLAYER_TOP
-import dev.homelabtv.ui.guide.GUIDE_MINI_PLAYER_WIDTH
 import dev.homelabtv.ui.guide.GuideScreen
 import dev.homelabtv.ui.menu.MenuOverlay
 import dev.homelabtv.ui.player.DetailsBanner
@@ -255,6 +251,7 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
 
     val currentChannel = viewModel.currentChannel
     val currentGuide = guideState.channels.forChannel(currentChannel)
+    val guideMetrics = viewModel.guideDensity.metrics
 
     Box(
         Modifier.fillMaxSize()
@@ -302,6 +299,18 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
                         if (event.type == KeyEventType.KeyUp) {
                             overlay = if (overlay == Overlay.GUIDE) Overlay.NONE else Overlay.GUIDE
                         }
+                        return@onKeyEvent true
+                    }
+                    // Guide cells normally handle paging and time jumps.
+                    // Swallow these buttons even while the guide is opening.
+                    if (overlay == Overlay.GUIDE &&
+                        (keyCode == KeyEvent.KEYCODE_CHANNEL_UP ||
+                            keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN ||
+                            keyCode == KeyEvent.KEYCODE_PROG_RED ||
+                            keyCode == KeyEvent.KEYCODE_PROG_GREEN ||
+                            keyCode == KeyEvent.KEYCODE_PROG_BLUE ||
+                            keyCode == KeyEvent.KEYCODE_PROG_YELLOW)
+                    ) {
                         return@onKeyEvent true
                     }
                     return@onKeyEvent false
@@ -378,8 +387,8 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
         val playerModifier =
             if (overlay == Overlay.GUIDE) {
                 Modifier.align(Alignment.TopEnd)
-                    .padding(top = GUIDE_MINI_PLAYER_TOP, end = GUIDE_MINI_PLAYER_END)
-                    .size(GUIDE_MINI_PLAYER_WIDTH, GUIDE_MINI_PLAYER_HEIGHT)
+                    .padding(top = guideMetrics.previewTop.dp, end = guideMetrics.previewEnd.dp)
+                    .size(guideMetrics.previewWidth.dp, guideMetrics.previewHeight.dp)
             } else {
                 Modifier.fillMaxSize()
             }
@@ -413,6 +422,8 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
             Overlay.GUIDE ->
                 GuideScreen(
                     channels = mergeGuide(viewModel.physicalChannels, guideState.channels),
+                    genreIndex = guideState.genreIndex,
+                    metrics = guideMetrics,
                     isOnline = guideState.isOnline,
                     initialChannelNumber = currentChannel?.displayNumber,
                     onTune = { guide ->
@@ -472,6 +483,8 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
                             }
                         }
                     },
+                    guideDensityLabel = "Guide layout: ${viewModel.guideDensity.label}",
+                    onCycleGuideDensity = viewModel::cycleGuideDensity,
                     entryModeLabel =
                         when (viewModel.numberEntryMode) {
                             NumberEntryMode.AUTO -> "Number Entry: Auto (learns your lineup)"

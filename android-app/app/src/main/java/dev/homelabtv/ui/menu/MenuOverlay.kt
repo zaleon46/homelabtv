@@ -1,6 +1,8 @@
 package dev.homelabtv.ui.menu
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,6 +62,8 @@ fun MenuOverlay(
     onCloseSettings: () -> Unit,
     onReloadChannels: () -> Unit,
     onScanChannels: () -> Unit,
+    guideDensityLabel: String,
+    onCycleGuideDensity: () -> Unit,
     entryModeLabel: String,
     onCycleEntryMode: () -> Unit,
     quickThresholdLabel: String?,
@@ -69,7 +73,9 @@ fun MenuOverlay(
     modifier: Modifier = Modifier,
 ) {
     val firstItem = remember { FocusRequester() }
+    val settingsScroll = rememberScrollState()
     LaunchedEffect(showSettings) {
+        if (showSettings) settingsScroll.scrollTo(0)
         delay(100)
         try {
             firstItem.requestFocus()
@@ -77,7 +83,11 @@ fun MenuOverlay(
     }
 
     Row(modifier.fillMaxSize()) {
-        Column(Modifier.width(380.dp).fillMaxHeight().background(Color(0xF2161616)).padding(32.dp)) {
+        Column(
+            Modifier.width(380.dp).fillMaxHeight().background(Color(0xF2161616))
+                .then(if (showSettings) Modifier.verticalScroll(settingsScroll) else Modifier)
+                .padding(32.dp),
+        ) {
             Row {
                 Text("Homelab", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Text("TV", color = JellyfinBlue, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -89,7 +99,8 @@ fun MenuOverlay(
             if (showSettings) {
                 Text("Settings", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(16.dp))
-                MenuListItem("Reload Channel List", Icons.Default.Refresh, onReloadChannels, focusRequester = firstItem)
+                MenuListItem(guideDensityLabel, Icons.AutoMirrored.Filled.List, onCycleGuideDensity, focusRequester = firstItem)
+                MenuListItem("Reload Channel List", Icons.Default.Refresh, onReloadChannels)
                 MenuListItem("Scan Channels (TV Setup)", Icons.Default.Search, onScanChannels)
                 MenuListItem(entryModeLabel, Icons.Default.Edit, onCycleEntryMode)
                 if (quickThresholdLabel != null) {

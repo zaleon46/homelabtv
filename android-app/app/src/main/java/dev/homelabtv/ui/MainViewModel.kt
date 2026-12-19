@@ -21,6 +21,7 @@ import dev.homelabtv.data.channelMajor
 import dev.homelabtv.data.channelMinor
 import dev.homelabtv.data.normalizeChannelNumber
 import dev.homelabtv.data.numberPrefixComplete
+import dev.homelabtv.ui.guide.GuideDensity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -58,6 +59,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     var quickThreshold by mutableIntStateOf(prefs.getInt("quick_threshold", 5).coerceIn(1, 8))
         private set
+
+    var guideDensity by mutableStateOf(GuideDensity.fromPreference(prefs.getString("guide_density", null)))
+        private set
+
+    fun cycleGuideDensity() {
+        guideDensity = guideDensity.next()
+        prefs.edit().putString("guide_density", guideDensity.name).apply()
+    }
 
     fun cycleNumberEntryMode() {
         numberEntryMode =

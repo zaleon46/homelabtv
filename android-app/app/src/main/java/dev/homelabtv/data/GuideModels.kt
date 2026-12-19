@@ -17,6 +17,8 @@ data class Program(
     val episode_title: String? = null,
     /** Airing status badge: "New", "Rerun", "Premiere", "Live", or "News" */
     val flag: String? = null,
+    /** XMLTV categories; nullable for older servers and offline caches. */
+    val categories: List<String>? = null,
 )
 
 /** "Episode Name · S2 E6" — whatever parts exist, episode name first. */
@@ -50,6 +52,21 @@ object XmltvTime {
         } catch (e: ParseException) {
             null
         }
+    }
+}
+
+/**
+ * Cache shared by every row in one timeline build. Many channels share schedule
+ * boundaries. Keep it local to that build (including invalid/null results) so
+ * memory stays bounded by the input and timezone changes cannot stale the cache.
+ */
+class XmltvTimeCache(private val parser: (String?) -> Long? = XmltvTime::parse) {
+    private val values = mutableMapOf<String?, Long?>()
+    val size: Int get() = values.size
+
+    fun parse(value: String?): Long? {
+        if (!values.containsKey(value)) values[value] = parser(value)
+        return values[value]
     }
 }
 
@@ -137,12 +154,17 @@ sealed interface GuideSlot {
  * [windowStart, windowEnd) — overlaps clipped, holes filled with Gap slots —
  * so the timeline grid always lines up across channels.
  */
-fun buildSlots(programs: List<Program>, windowStart: Long, windowEnd: Long): List<GuideSlot> {
+fun buildSlots(
+    programs: List<Program>,
+    windowStart: Long,
+    windowEnd: Long,
+    parseTime: (String?) -> Long? = XmltvTime::parse,
+): List<GuideSlot> {
     val parsed =
         programs
             .mapNotNull { p ->
-                val s = XmltvTime.parse(p.start) ?: return@mapNotNull null
-                val e = XmltvTime.parse(p.stop) ?: return@mapNotNull null
+                val s = parseTime(p.start) ?: return@mapNotNull null
+                val e = parseTime(p.stop) ?: return@mapNotNull null
                 if (e <= windowStart || s >= windowEnd || e <= s) null else Triple(p, s, e)
             }
             .sortedBy { it.second }
