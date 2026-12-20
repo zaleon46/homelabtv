@@ -1,6 +1,17 @@
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
 import os
 import re
+
+MAX_XMLTV_BYTES = 128 * 1024 * 1024
+
+
+def _read_xmltv(file_path):
+    # Bound input before parsing and disallow entity expansion/external entities.
+    with open(file_path, "rb") as source:
+        data = source.read(MAX_XMLTV_BYTES + 1)
+    if len(data) > MAX_XMLTV_BYTES:
+        raise ValueError("XMLTV source exceeds the size limit")
+    return ET.fromstring(data)
 
 def parse_xmltv(file_path):
     """Parses an XMLTV file and extracts the channel definitions."""
@@ -9,8 +20,7 @@ def parse_xmltv(file_path):
     
     channels = []
     try:
-        tree = ET.parse(file_path)
-        root = tree.getroot()
+        root = _read_xmltv(file_path)
         
         for channel in root.findall('channel'):
             channel_id = channel.get('id')
@@ -148,8 +158,7 @@ def parse_xmltv_programs(file_path):
 
     programs = []
     try:
-        tree = ET.parse(file_path)
-        root = tree.getroot()
+        root = _read_xmltv(file_path)
 
         for prog in root.findall('programme'):
             channel_id = prog.get('channel')

@@ -1,8 +1,7 @@
 fastapi
 uvicorn
-requests
-lxml
 aiosqlite
 httpx
-jinja2
 python-multipart
+Pillow
+defusedxml==0.7.1

@@ -3,221 +3,27 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>HomelabTV - Channel Mapping</title>
-    <script src="https://cdn.jsdelivr.net/npm/vue@2.6.14"></script>
-    <style>
-        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #1a1a1a; color: #fff; margin: 0; padding: 20px; }
-        .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #333; padding-bottom: 10px; margin-bottom: 20px; }
-        .header h1 { margin: 0; color: #00a4dc; }
-        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-        .panel { background: #222; border-radius: 8px; padding: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
-        .channel-list { list-style: none; padding: 0; max-height: 500px; overflow-y: auto; }
-        .channel-item { display: flex; align-items: center; padding: 10px; border-bottom: 1px solid #333; }
-        .channel-item:hover { background: #333; }
-        .channel-logo { width: 40px; height: 40px; margin-right: 15px; background: #000; border-radius: 4px; object-fit: contain; }
-        .channel-info { flex-grow: 1; }
-        .channel-id { font-size: 0.8em; color: #888; }
-        .mapping-input { display: flex; flex-direction: column; }
-        input[type="text"] { background: #111; border: 1px solid #444; color: #fff; padding: 8px; border-radius: 4px; margin-top: 5px; }
-        button { background: #00a4dc; color: #fff; border: none; padding: 8px 15px; border-radius: 4px; cursor: pointer; margin-top: 10px; }
-        button:hover { background: #0082b3; }
-        button.danger { background: #c62828; }
-        button.danger:hover { background: #a01f1f; }
-        .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 0.7em; background: #444; margin-left: 10px; }
-        .chip { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.8em; background: #063a4d; border: 1px solid #00a4dc; color: #9adcf0; margin: 3px 4px 0 0; }
-        .chip a { color: #ff8a80; text-decoration: none; margin-left: 6px; font-weight: bold; }
-    </style>
+    <title>HomelabTV Enhanced — Channel Mapping</title>
+    <link rel="stylesheet" href="/static/admin.css">
+    <script src="/static/admin.js" defer></script>
 </head>
 <body>
-    {% raw %}
-    <div id="app">
-        <div class="header">
-            <h1>HomelabTV Settings</h1>
-            <div>
-                <button @click="fetchData">Refresh Data</button>
-            </div>
-        </div>
-
-        <div class="grid">
-            <div class="panel">
-                <h2>WebGrab+Plus Channels</h2>
-                <p style="color: #aaa;">These channels are pulled from every .xml file in your data directory.</p>
-                
-                <ul class="channel-list">
-                    <li v-for="channel in xmlChannels" :key="channel.id" class="channel-item">
-                        <img v-if="channel.icon" :src="channel.icon" class="channel-logo" />
-                        <div v-else class="channel-logo" style="display:flex; align-items:center; justify-content:center; color:#555">N/A</div>
-                        
-                        <div class="channel-info">
-                            <div>{{ channel.name }} <span class="badge">{{ channel.source_file }}</span></div>
-                            <div class="channel-id">{{ channel.id }}</div>
-                            <div v-if="(mappingsByXml[channel.id] || []).length">
-                                <span v-for="m in mappingsByXml[channel.id]" :key="m.physical_channel" class="chip">
-                                    {{ m.physical_channel }}
-                                    <a href="#" @click.prevent="deleteMapping(m.physical_channel)" title="Remove this mapping">&#10005;</a>
-                                </span>
-                            </div>
-                        </div>
-
-                        <div class="mapping-input">
-                            <label style="font-size: 0.8em; color:#aaa">Add Physical Channel # (one listing can feed many channels)</label>
-                            <input type="text" v-model="mappings[channel.id].physical" placeholder="e.g., 6.1" />
-
-                            <label style="font-size: 0.8em; color:#aaa; margin-top:5px;">Override Name (Optional)</label>
-                            <input type="text" v-model="mappings[channel.id].custom_name" placeholder="Custom display name" />
-
-                            <label style="font-size: 0.8em; color:#aaa; margin-top:5px;">Override Poster URL (Optional)</label>
-                            <input type="text" v-model="mappings[channel.id].custom_image" placeholder="http://..." />
-
-                            <label style="font-size: 0.8em; color:#aaa; margin-top:5px;">Override Guide Source (Optional)</label>
-                            <input type="text" v-model="mappings[channel.id].xml_source" placeholder="Custom XML URL or Path" />
-
-                            <button @click="saveMapping(channel.id)">Add Mapping</button>
-                        </div>
-                    </li>
-                </ul>
-                <div v-if="xmlChannels.length === 0" style="padding: 20px; text-align: center; color: #888;">
-                    No channels found. Ensure guide.xml exists in the data directory.
-                </div>
-            </div>
-
-            <div class="panel">
-                <h2>Mapped Channels</h2>
-                <p style="color: #aaa;">These are the active physical to XML mappings.</p>
-                <ul class="channel-list">
-                    <li v-for="mapData in sortedMappings" :key="mapData.physical" class="channel-item">
-                        <div style="font-size: 1.5em; font-weight: bold; color: #00a4dc; width: 60px;">{{ mapData.physical }}</div>
-                        <img v-if="mapData.custom_logo" :src="mapData.custom_logo" class="channel-logo" />
-                        <div style="flex-grow: 1;">
-                            mapped to XML ID: <span style="color:#aaa">{{ mapData.xmltv_id }}</span>
-                            <div v-if="mapData.custom_name" style="font-size: 0.8em; color: #ffeb3b;">Name Override: {{ mapData.custom_name }}</div>
-                            <div v-if="mapData.custom_image" style="font-size: 0.8em; color: #4caf50;">Image Override Active</div>
-                            <div v-if="mapData.xml_source" style="font-size: 0.8em; color: #e91e63;">Source Override: {{ mapData.xml_source }}</div>
-                        </div>
-                        <div class="mapping-input" style="margin-left: 10px;">
-                            <label style="font-size: 0.8em; color:#aaa">Channel Logo</label>
-                            <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" :ref="'logo-' + mapData.physical" style="margin-top: 5px; font-size: 0.8em;" />
-                            <button @click="uploadLogo(mapData.physical)">Upload Logo</button>
-                            <button class="danger" @click="deleteMapping(mapData.physical)">Delete Mapping</button>
-                        </div>
-                    </li>
-                </ul>
-            </div>
-        </div>
-    </div>
-    {% endraw %}
-
-    <script>
-        new Vue({
-            el: '#app',
-            data: {
-                xmlChannels: [],
-                mappings: {},        // form state per XMLTV id (what you're about to add)
-                mappingsByXml: {},   // existing mappings grouped by XMLTV id
-                reverseMappings: {}  // existing mappings keyed by physical channel
-            },
-            mounted() {
-                this.fetchData();
-            },
-            computed: {
-                // Broadcast order: 6.2 < 6.6 < 6.10 < 6.12 < 13.4 < 20.1
-                sortedMappings() {
-                    return Object.entries(this.reverseMappings)
-                        .map(([physical, m]) => Object.assign({ physical: physical }, m))
-                        .sort((a, b) => {
-                            const pa = String(a.physical).split(/[.\-]/).map(n => parseInt(n, 10) || 0);
-                            const pb = String(b.physical).split(/[.\-]/).map(n => parseInt(n, 10) || 0);
-                            return (pa[0] - pb[0]) || ((pa[1] || 0) - (pb[1] || 0));
-                        });
-                }
-            },
-            methods: {
-                fetchData() {
-                    // Fetch channels first
-                    fetch('/api/xmltv/channels')
-                        .then(res => res.json())
-                        .then(channelsData => {
-                            this.xmlChannels = channelsData;
-                            
-                            // Initialize mapping objects for each channel
-                            channelsData.forEach(c => {
-                                if (!this.mappings[c.id]) {
-                                    this.$set(this.mappings, c.id, { physical: '', custom_name: '', custom_image: '', xml_source: '' });
-                                }
-                            });
-
-                            // Then fetch existing mappings. One XMLTV listing can map to
-                            // many physical channels, so group rather than overwrite —
-                            // and leave the add-mapping form untouched.
-                            fetch('/api/mappings')
-                                .then(res => res.json())
-                                .then(data => {
-                                    this.reverseMappings = {};
-                                    const byXml = {};
-                                    data.forEach(m => {
-                                        this.$set(this.reverseMappings, m.physical_channel, m);
-                                        if (!byXml[m.xmltv_id]) byXml[m.xmltv_id] = [];
-                                        byXml[m.xmltv_id].push(m);
-                                    });
-                                    Object.values(byXml).forEach(list => list.sort((a, b) => {
-                                        const pa = String(a.physical_channel).split(/[.\-]/).map(n => parseInt(n, 10) || 0);
-                                        const pb = String(b.physical_channel).split(/[.\-]/).map(n => parseInt(n, 10) || 0);
-                                        return (pa[0] - pb[0]) || ((pa[1] || 0) - (pb[1] || 0));
-                                    }));
-                                    this.mappingsByXml = byXml;
-                                });
-                        });
-                },
-                saveMapping(xmltv_id) {
-                    const mapData = this.mappings[xmltv_id];
-                    if (!mapData || !mapData.physical) return;
-                    
-                    const payload = {
-                        physical_channel: mapData.physical,
-                        xmltv_id: xmltv_id,
-                        custom_name: mapData.custom_name || null,
-                        custom_image: mapData.custom_image || null,
-                        xml_source: mapData.xml_source || null
-                    };
-
-                    fetch('/api/mappings', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    }).then(res => res.json())
-                    .then(data => {
-                        this.$set(this.mappings, xmltv_id, { physical: '', custom_name: '', custom_image: '', xml_source: '' });
-                        this.fetchData();
-                    });
-                },
-                deleteMapping(physical) {
-                    if (!confirm("Delete the mapping for channel " + physical + "? The channel stays on the TV; it just loses its guide data.")) return;
-                    fetch('/api/mappings/' + encodeURIComponent(physical), { method: 'DELETE' })
-                        .then(res => res.json().then(data => ({ ok: res.ok, data })))
-                        .then(({ ok, data }) => {
-                            if (!ok) { alert("Delete failed: " + (data.detail || "unknown error")); return; }
-                            this.fetchData();
-                        });
-                },
-                uploadLogo(physical) {
-                    const refs = this.$refs['logo-' + physical];
-                    const input = Array.isArray(refs) ? refs[0] : refs;
-                    if (!input || !input.files || input.files.length === 0) {
-                        alert("Choose an image file first");
-                        return;
-                    }
-                    const formData = new FormData();
-                    formData.append('file', input.files[0]);
-                    fetch('/api/logo/' + encodeURIComponent(physical), { method: 'POST', body: formData })
-                        .then(res => res.json().then(data => ({ ok: res.ok, data })))
-                        .then(({ ok, data }) => {
-                            if (!ok) { alert("Upload failed: " + (data.detail || "unknown error")); return; }
-                            this.fetchData();
-                            alert("Logo uploaded!");
-                        });
-                }
-            }
-        });
-    </script>
+    <header>
+        <h1>HomelabTV Enhanced Settings</h1>
+        <button id="refresh" type="button">Refresh data</button>
+    </header>
+    <p id="status" role="status" aria-live="polite"></p>
+    <main>
+        <section>
+            <h2>XMLTV channels</h2>
+            <label for="search">Find a channel</label>
+            <input id="search" type="search" placeholder="Channel name or ID">
+            <ul id="available" class="channels"></ul>
+        </section>
+        <section>
+            <h2>Mapped channels</h2>
+            <ul id="mapped" class="channels"></ul>
+        </section>
+    </main>
 </body>
 </html>
