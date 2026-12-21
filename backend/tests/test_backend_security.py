@@ -31,7 +31,10 @@ class BackendSecurityTest(unittest.TestCase):
             '<tv><channel id="test"><display-name>Test station</display-name>'
             '<icon src="https://cdn2.titantv.com/logo.png"/></channel>'
             '<programme channel="test" start="20261219120000 +0000" stop="20261219130000 +0000">'
-            '<title>Test show</title><category>Sports</category></programme></tv>',
+            '<title>Test show</title><category>Sports</category>'
+            '<rating system="VCHIP"><value>TV-PG</value></rating>'
+            '<video><quality>HDTV</quality></video>'
+            '<audio><stereo>stereo</stereo></audio></programme></tv>',
             encoding="utf-8",
         )
 
@@ -73,6 +76,9 @@ class BackendSecurityTest(unittest.TestCase):
         channel = response.json()[0]
         self.assertEqual(channel["physical_channel"], "2.1")
         self.assertEqual(channel["programs"][0]["categories"], ["Sports"])
+        self.assertEqual(channel["programs"][0]["ratings"], ["TV-PG"])
+        self.assertEqual(channel["programs"][0]["video_quality"], "HDTV")
+        self.assertEqual(channel["programs"][0]["audio_format"], "stereo")
         self.assertTrue(channel["logo_url"].startswith("http://testserver/img?u="))
         self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
 

@@ -151,6 +151,41 @@ def parse_categories(prog):
             seen.add(key)
     return categories
 
+def _metadata_text(node):
+    """Only display bounded, non-empty values explicitly supplied by XMLTV."""
+    if node is None:
+        return None
+    value = " ".join((node.text or "").split())
+    if not value or len(value) > 64 or value.casefold() in {"unknown", "n/a", "none"}:
+        return None
+    return value
+
+
+def parse_program_metadata(prog):
+    """Content classifications, not review scores; preserve supplied A/V info."""
+    ratings = []
+    seen = set()
+    for node in prog.findall("rating/value"):
+        value = _metadata_text(node)
+        if value and value.casefold() not in seen:
+            ratings.append(value)
+            seen.add(value.casefold())
+        if len(ratings) >= 3:
+            break
+
+    def media_value(kind, field):
+        media = prog.find(kind)
+        if media is None or (media.findtext("present") or "").strip().casefold() == "no":
+            return None
+        return _metadata_text(media.find(field))
+
+    return {
+        "ratings": ratings,
+        "video_quality": media_value("video", "quality"),
+        "audio_format": media_value("audio", "stereo"),
+    }
+
+
 def parse_xmltv_programs(file_path):
     """Parses an XMLTV file and extracts the programme schedules."""
     if not os.path.exists(file_path):
@@ -184,7 +219,8 @@ def parse_xmltv_programs(file_path):
                 "episode": parse_episode(prog),
                 "episode_title": episode_title,
                 "flag": parse_flag(prog),
-                "categories": parse_categories(prog)
+                "categories": parse_categories(prog),
+                **parse_program_metadata(prog)
             })
     except Exception as e:
         print(f"Error parsing programmes from {file_path}: {e}")
