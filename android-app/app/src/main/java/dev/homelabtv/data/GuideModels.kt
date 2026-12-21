@@ -19,6 +19,10 @@ data class Program(
     val flag: String? = null,
     /** XMLTV categories; nullable for older servers and offline caches. */
     val categories: List<String>? = null,
+    /** Optional content classifications and advertised media formats from XMLTV. */
+    val ratings: List<String>? = null,
+    val video_quality: String? = null,
+    val audio_format: String? = null,
 )
 
 /** "Episode Name · S2 E6" — whatever parts exist, episode name first. */
@@ -31,9 +35,16 @@ data class ChannelGuide(
     val name: String?,
     val logo_url: String?,
     val programs: List<Program>?,
+    /** Set on local merged rows, not supplied by the guide server. */
+    val tunerChannelId: Long? = null,
+    val broadcastLabel: String? = null,
+    val channelVideoFormat: String? = null,
 ) {
     val safePrograms: List<Program> get() = programs ?: emptyList()
-    val displayName: String get() = name ?: physical_channel ?: "?"
+    val displayName: String get() {
+        val base = name ?: physical_channel ?: "?"
+        return broadcastLabel?.let { "$it · $base" } ?: base
+    }
 }
 
 /** XMLTV timestamps look like "20260714183000 +0000" (timezone optional). */
@@ -122,6 +133,7 @@ fun mergeGuide(physical: List<PhysicalChannel>, guide: List<ChannelGuide>): List
     if (physical.isEmpty()) return guide
     val used = mutableSetOf<ChannelGuide>()
     val rows = mutableListOf<ChannelGuide>()
+    val counts = physical.groupingBy { normalizeChannelNumber(it.displayNumber) }.eachCount()
     for (channel in physical) {
         val match = guide.forChannel(channel)
         if (match != null) used.add(match)
@@ -132,6 +144,15 @@ fun mergeGuide(physical: List<PhysicalChannel>, guide: List<ChannelGuide>): List
                 name = match?.name ?: channel.displayName,
                 logo_url = match?.logo_url,
                 programs = match?.safePrograms ?: emptyList(),
+                tunerChannelId = channel.id,
+                channelVideoFormat = channel.videoFormat,
+                broadcastLabel = if ((counts[normalizeChannelNumber(channel.displayNumber)] ?: 0) > 1) {
+                    when (channel.broadcastStandard) {
+                        BroadcastStandard.ATSC_1 -> "1.0"
+                        BroadcastStandard.ATSC_3 -> "3.0"
+                        BroadcastStandard.UNKNOWN -> null
+                    }
+                } else null,
             )
         )
     }

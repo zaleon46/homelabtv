@@ -37,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import dev.homelabtv.data.BroadcastMediaInfo
+import dev.homelabtv.data.BroadcastStandard
 import dev.homelabtv.data.ChannelGuide
 import dev.homelabtv.data.PhysicalChannel
 import dev.homelabtv.data.Program
@@ -44,6 +46,8 @@ import dev.homelabtv.data.XmltvTime
 import dev.homelabtv.data.episodeLine
 import dev.homelabtv.data.programAfter
 import dev.homelabtv.data.programAt
+import dev.homelabtv.data.programMetadataLine
+import dev.homelabtv.data.ratingLabels
 import dev.homelabtv.theme.JellyfinBlue
 import dev.homelabtv.theme.SurfaceColor
 import dev.homelabtv.theme.SurfaceLight
@@ -112,7 +116,12 @@ fun DetailsBanner(
         Spacer(Modifier.height(12.dp))
 
         if (tab == 0) {
-            InfoTab(current = current, next = next, now = now)
+            InfoTab(
+                current = current, next = next, now = now,
+                media = playerState.broadcastMediaFor(channel),
+                standard = channel?.broadcastStandard,
+                channelVideoFormat = channel?.videoFormat,
+            )
         } else {
             OptionsTab(playerState = playerState)
         }
@@ -123,7 +132,14 @@ fun DetailsBanner(
 }
 
 @Composable
-private fun InfoTab(current: Program?, next: Program?, now: Long) {
+private fun InfoTab(
+    current: Program?,
+    next: Program?,
+    now: Long,
+    media: BroadcastMediaInfo,
+    standard: BroadcastStandard?,
+    channelVideoFormat: String?,
+) {
     Row {
         if (current?.poster_url != null) {
             AsyncImage(
@@ -159,6 +175,16 @@ private fun InfoTab(current: Program?, next: Program?, now: Long) {
                         )
                     }
                 }
+            }
+            val standardLabel = standard?.takeUnless { it == BroadcastStandard.UNKNOWN }?.label
+            val metadata = programMetadataLine(current, media, detailed = true, channelVideoFormat = channelVideoFormat)
+            val info = listOfNotNull(standardLabel, metadata.takeIf { it.isNotEmpty() }).joinToString(" · ")
+            if (info.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    info, color = TextPrimary, fontSize = 13.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
             }
             val start = XmltvTime.parse(current?.start)
             val stop = XmltvTime.parse(current?.stop)
@@ -228,6 +254,7 @@ private fun InfoTab(current: Program?, next: Program?, now: Long) {
                         val nextMeta =
                             listOfNotNull(
                                     next.flag,
+                                    ratingLabels(next.ratings).joinToString(" / ").takeIf { it.isNotEmpty() },
                                     next.episode_title,
                                     next.episode,
                                     nextStart?.let { formatClock(it) },

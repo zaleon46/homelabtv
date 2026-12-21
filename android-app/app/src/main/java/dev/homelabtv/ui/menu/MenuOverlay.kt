@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -30,6 +31,9 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -38,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.homelabtv.data.TunerPreference
 import dev.homelabtv.theme.JellyfinBlue
 import dev.homelabtv.theme.SurfaceLight
 import dev.homelabtv.theme.TextPrimary
@@ -50,6 +55,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun MenuOverlay(
     showSettings: Boolean,
+    showBroadcastPreferences: Boolean,
     isOnline: Boolean,
     lastUpdatedMillis: Long?,
     serverUrl: String,
@@ -64,6 +70,10 @@ fun MenuOverlay(
     onScanChannels: () -> Unit,
     guideDensityLabel: String,
     onCycleGuideDensity: () -> Unit,
+    tunerPreference: TunerPreference,
+    onOpenTunerPreference: () -> Unit,
+    onSelectTunerPreference: (TunerPreference) -> Unit,
+    onCloseTunerPreference: () -> Unit,
     entryModeLabel: String,
     onCycleEntryMode: () -> Unit,
     quickThresholdLabel: String?,
@@ -73,12 +83,16 @@ fun MenuOverlay(
     modifier: Modifier = Modifier,
 ) {
     val firstItem = remember { FocusRequester() }
+    val broadcastItem = remember { FocusRequester() }
+    var returningFromBroadcast by remember { mutableStateOf(false) }
     val settingsScroll = rememberScrollState()
-    LaunchedEffect(showSettings) {
+    LaunchedEffect(showSettings, showBroadcastPreferences) {
+        val destination = if (showSettings && returningFromBroadcast) broadcastItem else firstItem
+        returningFromBroadcast = showBroadcastPreferences
         if (showSettings) settingsScroll.scrollTo(0)
         delay(100)
         try {
-            firstItem.requestFocus()
+            destination.requestFocus()
         } catch (_: Exception) {}
     }
 
@@ -96,10 +110,27 @@ fun MenuOverlay(
             StatusPill(isOnline, lastUpdatedMillis)
             Spacer(Modifier.height(32.dp))
 
-            if (showSettings) {
+            if (showBroadcastPreferences) {
+                Text("Broadcast preference", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(12.dp))
+                Text("When both versions of a channel exist:", color = TextSecondary, fontSize = 14.sp)
+                Spacer(Modifier.height(12.dp))
+                TunerPreference.entries.forEach { preference ->
+                    val selected = preference == tunerPreference
+                    MenuListItem(
+                        if (selected) "${preference.label} (selected)" else preference.label,
+                        if (selected) Icons.Default.Check else Icons.AutoMirrored.Filled.List,
+                        { onSelectTunerPreference(preference) },
+                        focusRequester = if (selected) firstItem else null,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                MenuListItem("Back", Icons.AutoMirrored.Filled.ArrowBack, onCloseTunerPreference)
+            } else if (showSettings) {
                 Text("Settings", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(16.dp))
                 MenuListItem(guideDensityLabel, Icons.AutoMirrored.Filled.List, onCycleGuideDensity, focusRequester = firstItem)
+                MenuListItem("Broadcast: ${tunerPreference.label}", Icons.Default.Settings, onOpenTunerPreference, focusRequester = broadcastItem)
                 MenuListItem("Reload Channel List", Icons.Default.Refresh, onReloadChannels)
                 MenuListItem("Scan Channels (TV Setup)", Icons.Default.Search, onScanChannels)
                 MenuListItem(entryModeLabel, Icons.Default.Edit, onCycleEntryMode)
@@ -127,13 +158,13 @@ fun MenuOverlay(
                 Text("Tuner input", color = TextSecondary, fontSize = 12.sp)
                 Text(tunerInfo, color = TextPrimary, fontSize = 13.sp)
                 Spacer(Modifier.height(24.dp))
-                MenuListItem("Restart App", Icons.Default.Build, onRestartApp)
                 MenuListItem("Back", Icons.AutoMirrored.Filled.ArrowBack, onCloseSettings)
             } else {
                 MenuListItem("Resume", Icons.Default.PlayArrow, onResume, focusRequester = firstItem)
                 MenuListItem("Program Guide", Icons.AutoMirrored.Filled.List, onOpenGuide)
                 MenuListItem("Refresh Guide", Icons.Default.Refresh, onRefresh)
                 MenuListItem("Settings", Icons.Default.Settings, onOpenSettings)
+                MenuListItem("Restart App", Icons.Default.Build, onRestartApp)
                 Spacer(Modifier.weight(1f))
                 MenuListItem("Exit App", Icons.AutoMirrored.Filled.ExitToApp, onExit)
             }

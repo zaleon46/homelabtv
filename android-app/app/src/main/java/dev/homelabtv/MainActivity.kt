@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.tv.TvInputInfo
 import android.media.tv.TvInputManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.homelabtv.data.forChannel
@@ -53,6 +55,9 @@ import dev.homelabtv.theme.HomelabTVTheme
 import dev.homelabtv.theme.JellyfinBlue
 import dev.homelabtv.ui.MainViewModel
 import dev.homelabtv.ui.NumberEntryMode
+import dev.homelabtv.ui.appendChannelDigit
+import dev.homelabtv.ui.appendChannelSeparator
+import dev.homelabtv.ui.majorEntryComplete
 import dev.homelabtv.ui.guide.GuideScreen
 import dev.homelabtv.ui.menu.MenuOverlay
 import dev.homelabtv.ui.player.DetailsBanner
@@ -60,15 +65,58 @@ import dev.homelabtv.ui.player.NumberEntryOverlay
 import dev.homelabtv.ui.player.PlayerSurface
 import dev.homelabtv.ui.player.ReminderOverlay
 import dev.homelabtv.ui.player.ZapperOverlay
+import dev.homelabtv.ui.player.isInteractiveNavigationKey
 import dev.homelabtv.ui.player.rememberTvPlayerState
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+    private var restartOnReturn = false
+    internal var relaunchPending = false
+        private set
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Live TV is always "actively watched" — never let the screensaver kick in
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContent { HomelabTVTheme { HomelabApp() } }
+        setContent { HomelabTVTheme { HomelabApp(this@MainActivity) } }
+    }
+
+    internal fun recordTunerStop(hadActiveTuner: Boolean) {
+        // Do not restart for permission prompts before a tuner exists, activity
+        // destruction, or a restart/exit already requested by the viewer.
+        restartOnReturn = Build.MANUFACTURER.equals("Sony", ignoreCase = true) &&
+            hadActiveTuner && !isFinishing && !isChangingConfigurations && !relaunchPending
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        if (restartOnReturn && !isFinishing && !relaunchPending) {
+            restartOnReturn = false
+            // On the Sony tuner, a new TvView in a previously stopped activity
+            // can silently ignore tuning. The explicit Restart App path works.
+            // Reuse that path only when returning after releasing a live tuner.
+            Log.d("HomelabTuner", "Foreground return: restarting player activity")
+            restartApp("foreground return")
+        }
+    }
+
+    internal fun restartApp(reason: String, beforeLaunch: () -> Unit = {}): Boolean {
+        if (relaunchPending || isFinishing) return false
+        val relaunch = packageManager.getLeanbackLaunchIntentForPackage(packageName)
+            ?: packageManager.getLaunchIntentForPackage(packageName)
+            ?: return false
+        relaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        relaunchPending = true
+        return try {
+            beforeLaunch()
+            startActivity(relaunch)
+            Log.d("HomelabTuner", "Activity relaunch requested: $reason")
+            true
+        } catch (e: Exception) {
+            relaunchPending = false
+            Log.w("HomelabTuner", "Unable to relaunch activity: $reason", e)
+            false
+        }
     }
 }
 
@@ -100,19 +148,42 @@ private fun digitFor(keyCode: Int): Int? =
         else -> null
     }
 
+// Remotes and physical keyboards may send a decimal or a dash.
+private fun isChannelSeparator(keyCode: Int): Boolean =
+    when (keyCode) {
+        KeyEvent.KEYCODE_PERIOD,
+        KeyEvent.KEYCODE_NUMPAD_DOT,
+        KeyEvent.KEYCODE_MINUS,
+        KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> true
+        else -> false
+    }
+
 private enum class Overlay {
     NONE,
     GUIDE,
     MENU,
     SETTINGS,
+    BROADCAST_PREFERENCE,
 }
 
 @Composable
-private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
+private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewModel()) {
     val context = LocalContext.current
     val guideState by viewModel.guideState.collectAsStateWithLifecycle()
     var overlay by remember { mutableStateOf(Overlay.NONE) }
     val playerState = rememberTvPlayerState()
+
+    // Own the tuner only while this activity is visible. Pressing HOME or
+    // launching the tuner setup must not leave broadcast audio behind.
+    LifecycleStartEffect(playerState) {
+        // A returning activity that requested a replacement must not acquire
+        // a second tuner session before the replacement is launched.
+        if (!activity.relaunchPending) playerState.startPlayback()
+        onStopOrDispose {
+            activity.recordTunerStop(playerState.playbackAllowed && playerState.tvView != null)
+            playerState.stopPlayback("activity stopped")
+        }
+    }
 
     // Without READ_TV_LISTINGS the TvProvider hides every channel we didn't create,
     // so the tuner looks missing even when it's fine. Ask once on launch.
@@ -133,7 +204,7 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
     // channel rescan done in the TV's setup screens is picked up automatically
     LifecycleResumeEffect(Unit) {
         viewModel.reloadChannels()
-        onPauseOrDispose {}
+        onPauseOrDispose { playerState.leaveInteractiveControls() }
     }
 
     // INFO banners: press 1 -> bottom zapper bar, quick press 2 -> detailed top
@@ -206,31 +277,81 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
         }
     }
     val appendDigit: (Int) -> Unit = { digit ->
-        var entry = numberEntry
-        if ('.' in entry) {
-            if (entry.substringAfter('.').length < 2) entry += digit
-        } else {
-            entry += digit
-            if (viewModel.isMajorEntryComplete(entry)) entry += "."
-        }
-        numberEntry = entry
+        numberEntry = appendChannelDigit(numberEntry, digit, viewModel::isMajorEntryComplete)
     }
-    LaunchedEffect(numberEntry) {
-        if (numberEntry.isEmpty()) return@LaunchedEffect
-        if (viewModel.isMinorEntryComplete(numberEntry)) {
-            commitEntry()
-        } else {
-            delay(2000)
-            commitEntry()
+    LaunchedEffect(numberEntry, overlay, showDetails) {
+        if (overlay != Overlay.NONE || showDetails) {
+            numberEntry = ""
+            return@LaunchedEffect
         }
+        if (numberEntry.isEmpty()) return@LaunchedEffect
+        if (!viewModel.isMinorEntryComplete(numberEntry)) delay(2000)
+        commitEntry()
     }
 
     // Small bottom-left feedback toast (reminders set/removed, captions on/off)
     var toast by remember { mutableStateOf<String?>(null) }
+    // Guide number entry is deliberately separate from live tuning. The
+    // preview still plays the original channel while the guide moves focus.
+    val guideChannels = remember(overlay, viewModel.physicalChannels, guideState.channels) {
+        if (overlay == Overlay.GUIDE) mergeGuide(viewModel.physicalChannels, guideState.channels)
+        else emptyList()
+    }
+    val guideNumbers = remember(guideChannels) { guideChannels.map { it.physical_channel } }
+    var guideNumberEntry by remember { mutableStateOf("") }
+    var guideEntryActionKey by remember { mutableStateOf<Int?>(null) }
+    var guideJumpSequence by remember { mutableLongStateOf(0L) }
+    var guideChannelJump by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    val commitGuideEntry: () -> Unit = {
+        val target = guideNumberEntry.trimEnd('.')
+        guideNumberEntry = ""
+        if (target.isNotEmpty()) {
+            if (guideChannels.isEmpty()) toast = "No channel listings available"
+            else {
+                guideJumpSequence++
+                guideChannelJump = guideJumpSequence to target
+            }
+        }
+    }
+    LaunchedEffect(overlay, guideNumberEntry, guideEntryActionKey) {
+        if (overlay != Overlay.GUIDE) {
+            guideNumberEntry = ""
+            guideEntryActionKey = null
+            guideChannelJump = null
+            return@LaunchedEffect
+        }
+        // Let OK commit explicitly, or wait after the final digit. Unlike
+        // live TV, do not auto-commit before the viewer finishes typing/OK.
+        if (guideNumberEntry.isNotEmpty() && guideEntryActionKey == null) {
+            delay(2000)
+            commitGuideEntry()
+        }
+    }
+
     LaunchedEffect(toast) {
         if (toast != null) {
             delay(3000)
             toast = null
+        }
+    }
+    LaunchedEffect(playerState.interactiveControlsActive) {
+        val hint = "NextGen: BACK to go back · Hold BACK to restore TV controls"
+        if (playerState.interactiveControlsActive) {
+            toast = hint
+        } else if (playerState.restoredAfterDeclinedBack) {
+            toast = "HomelabTV controls restored"
+        } else if (toast == hint) {
+            toast = null
+        }
+    }
+    // A fully declined Back from live TV is our normal menu shortcut.
+    // Consume once, and never open a menu over a different overlay.
+    LaunchedEffect(playerState.localMenuRequested) {
+        if (playerState.localMenuRequested) {
+            playerState.consumeLocalMenuRequest()
+            if (overlay == Overlay.NONE && !showDetails && viewModel.dueReminder == null) {
+                overlay = Overlay.MENU
+            }
         }
     }
     LaunchedEffect(viewModel.dueReminder) {
@@ -250,6 +371,7 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
     }
 
     val currentChannel = viewModel.currentChannel
+    val currentMedia = playerState.broadcastMediaFor(currentChannel)
     val currentGuide = guideState.channels.forChannel(currentChannel)
     val guideMetrics = viewModel.guideDensity.metrics
 
@@ -261,11 +383,79 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
             // Handle BACK before the focus system sees it — otherwise the first
             // press just clears the focus highlight and a second press is needed.
             .onPreviewKeyEvent { event ->
-                if (event.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_BACK) return@onPreviewKeyEvent false
-                if (event.type == KeyEventType.KeyUp) {
+                val nativeEvent = event.nativeKeyEvent
+                if (nativeEvent.action == KeyEvent.ACTION_DOWN && nativeEvent.keyCode != KeyEvent.KEYCODE_BACK) {
+                    // A later navigation action supersedes an outstanding Back.
+                    playerState.cancelPendingBack()
+                }
+                if (playerState.interactiveControlsActive && overlay == Overlay.NONE && !showDetails) {
+                    val key = nativeEvent.keyCode
+                    if (isInteractiveNavigationKey(key)) {
+                        if (key == KeyEvent.KEYCODE_BACK) {
+                            if (playerState.handleTunerBack(nativeEvent)) {
+                                toast = "HomelabTV controls restored"
+                            }
+                        } else {
+                            playerState.forwardInteractiveKey(nativeEvent)
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    // GUIDE, dedicated channel keys, INFO and number entry
+                    // remain available as escape routes back to our UI.
+                    if (event.type == KeyEventType.KeyUp && (key in HANDLED_KEYS || digitFor(key) != null || isChannelSeparator(key))) {
+                        playerState.leaveInteractiveControls()
+                    }
+                }
+                if (overlay == Overlay.GUIDE) {
+                    val key = nativeEvent.keyCode
+                    val digit = digitFor(key)
+                    val separator = isChannelSeparator(key)
+                    if (digit != null || separator) {
+                        if (event.type == KeyEventType.KeyUp && !nativeEvent.isCanceled) {
+                            if (digit != null) {
+                                guideNumberEntry = appendChannelDigit(guideNumberEntry, digit) { prefix ->
+                                    majorEntryComplete(prefix, guideNumbers, viewModel.numberEntryMode, viewModel.quickThreshold)
+                                }
+                            } else {
+                                guideNumberEntry = appendChannelSeparator(guideNumberEntry)
+                            }
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    // Capture both halves of OK/Back while typing so the same
+                    // button press cannot accidentally tune or close the guide.
+                    val entryAction = key == KeyEvent.KEYCODE_DPAD_CENTER ||
+                        key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+                        key == KeyEvent.KEYCODE_BACK
+                    if (entryAction && (guideNumberEntry.isNotEmpty() || guideEntryActionKey == key)) {
+                        if (event.type == KeyEventType.KeyDown) {
+                            guideEntryActionKey = key
+                        } else if (event.type == KeyEventType.KeyUp) {
+                            guideEntryActionKey = null
+                            if (!nativeEvent.isCanceled) {
+                                if (key == KeyEvent.KEYCODE_BACK) guideNumberEntry = ""
+                                else commitGuideEntry()
+                            }
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                }
+                if (nativeEvent.keyCode != KeyEvent.KEYCODE_BACK) return@onPreviewKeyEvent false
+
+                // A broadcaster can open its own overlay as soon as a channel
+                // tunes, without the viewer ever pressing Right. Let it handle
+                // Back before opening our menu. Protect our own overlays and
+                // reminders from being routed to the tuner.
+                if (overlay == Overlay.NONE && !showDetails && viewModel.dueReminder == null) {
+                    playerState.handleTunerBack(nativeEvent)
+                    return@onPreviewKeyEvent true
+                }
+                playerState.cancelPendingBack()
+                if (event.type == KeyEventType.KeyUp && !nativeEvent.isCanceled) {
                     when {
                         viewModel.dueReminder != null && overlay == Overlay.NONE -> viewModel.dismissReminder()
                         showDetails -> showDetails = false
+                        overlay == Overlay.BROADCAST_PREFERENCE -> overlay = Overlay.SETTINGS
                         overlay == Overlay.SETTINGS -> overlay = Overlay.MENU
                         overlay != Overlay.NONE -> overlay = Overlay.NONE
                         else -> overlay = Overlay.MENU
@@ -315,8 +505,18 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
                     }
                     return@onKeyEvent false
                 }
+                // Right opens broadcaster interactivity from full-screen TV.
+                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    playerState.enterInteractiveControls(event.nativeKeyEvent)
+                    if (event.type == KeyEventType.KeyUp && playerState.interactiveControlsActive) {
+                        numberEntry = ""
+                        zapperVisible = false
+                    }
+                    return@onKeyEvent true
+                }
                 val digit = digitFor(keyCode)
-                if (digit == null && keyCode !in HANDLED_KEYS) {
+                val separator = isChannelSeparator(keyCode)
+                if (digit == null && !separator && keyCode !in HANDLED_KEYS) {
                     // Surfaced in logcat so unknown remote buttons are easy to identify
                     if (event.type == KeyEventType.KeyUp) Log.d("HomelabKeys", "unhandled key: $keyCode")
                     return@onKeyEvent false
@@ -327,6 +527,12 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
                 if (event.type != KeyEventType.KeyUp) return@onKeyEvent true
                 when {
                     digit != null -> appendDigit(digit)
+                    separator -> {
+                        if (!event.nativeKeyEvent.isCanceled) {
+                            numberEntry = appendChannelSeparator(numberEntry)
+                            Log.d("HomelabKeys", "Channel separator: $keyCode")
+                        }
+                    }
                     keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_CHANNEL_UP -> {
                         numberEntry = ""
                         viewModel.zap(1)
@@ -405,9 +611,8 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
             guide = currentGuide,
             showClock = zapperShowsClock,
             modifier = Modifier.align(Alignment.BottomCenter),
+            media = currentMedia,
         )
-
-        NumberEntryOverlay(entry = numberEntry, modifier = Modifier.align(Alignment.TopEnd))
 
         if (showDetails && overlay == Overlay.NONE) {
             DetailsBanner(
@@ -421,11 +626,17 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
         when (overlay) {
             Overlay.GUIDE ->
                 GuideScreen(
-                    channels = mergeGuide(viewModel.physicalChannels, guideState.channels),
+                    channels = guideChannels,
+                    channelJump = guideChannelJump,
+                    onChannelJumpHandled = { number, found ->
+                        if (!found) toast = "Channel $number not found"
+                    },
                     genreIndex = guideState.genreIndex,
                     metrics = guideMetrics,
                     isOnline = guideState.isOnline,
                     initialChannelNumber = currentChannel?.displayNumber,
+                    initialChannelId = currentChannel?.id,
+                    liveMedia = currentMedia,
                     onTune = { guide ->
                         if (viewModel.tuneTo(guide)) {
                             overlay = Overlay.NONE
@@ -442,15 +653,17 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
                     },
                 )
             Overlay.MENU,
-            Overlay.SETTINGS ->
+            Overlay.SETTINGS,
+            Overlay.BROADCAST_PREFERENCE ->
                 MenuOverlay(
                     showSettings = overlay == Overlay.SETTINGS,
+                    showBroadcastPreferences = overlay == Overlay.BROADCAST_PREFERENCE,
                     isOnline = guideState.isOnline,
                     lastUpdatedMillis = guideState.lastUpdatedMillis,
                     serverUrl = viewModel.serverUrl,
                     tunerInfo =
                         currentChannel?.let {
-                            "${it.displayName} (${it.inputId ?: viewModel.fallbackInputId ?: "no input id"})"
+                            "${it.displayName} · ${it.broadcastStandard.label} (${it.inputId ?: viewModel.fallbackInputId ?: "no input id"})"
                         } ?: "No tuner detected",
                     onServerUrlChange = viewModel::updateServerUrl,
                     onResume = { overlay = Overlay.NONE },
@@ -485,6 +698,13 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
                     },
                     guideDensityLabel = "Guide layout: ${viewModel.guideDensity.label}",
                     onCycleGuideDensity = viewModel::cycleGuideDensity,
+                    tunerPreference = viewModel.tunerPreference,
+                    onOpenTunerPreference = { overlay = Overlay.BROADCAST_PREFERENCE },
+                    onSelectTunerPreference = { preference ->
+                        viewModel.updateTunerPreference(preference)
+                        overlay = Overlay.SETTINGS
+                    },
+                    onCloseTunerPreference = { overlay = Overlay.SETTINGS },
                     entryModeLabel =
                         when (viewModel.numberEntryMode) {
                             NumberEntryMode.AUTO -> "Number Entry: Auto (learns your lineup)"
@@ -498,15 +718,20 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
                         else null,
                     onCycleQuickThreshold = viewModel::cycleQuickThreshold,
                     onRestartApp = {
-                        val pm = context.packageManager
-                        val relaunch =
-                            pm.getLeanbackLaunchIntentForPackage(context.packageName)
-                                ?: pm.getLaunchIntentForPackage(context.packageName)
-                        relaunch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                        if (relaunch != null) context.startActivity(relaunch)
-                        Runtime.getRuntime().exit(0)
+                        val restarted = activity.restartApp("Restart App") {
+                            playerState.stopPlayback("Restart App")
+                        }
+                        if (!restarted) {
+                            playerState.startPlayback()
+                            toast = "Unable to restart app"
+                        }
                     },
-                    onExit = { (context as? ComponentActivity)?.finish() },
+                    onExit = {
+                        (context as? ComponentActivity)?.let { activity ->
+                            playerState.stopPlayback("Exit App")
+                            activity.finish()
+                        }
+                    },
                 )
             Overlay.NONE -> {}
         }
@@ -532,8 +757,9 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
             }
         }
 
-        // Dark boot screen with a spinner instead of any bright flash
-        if (!guideState.hasLoadedCache) {
+        // Guide cache loading must not cover the live tuner at startup.
+        // Show loading feedback only when the viewer actually opens the guide.
+        if (overlay == Overlay.GUIDE && !guideState.hasLoadedCache) {
             Box(
                 Modifier.fillMaxSize().background(Color(0xFF181818)),
                 contentAlignment = Alignment.Center,
@@ -541,5 +767,13 @@ private fun HomelabApp(viewModel: MainViewModel = viewModel()) {
                 CircularProgressIndicator(color = JellyfinBlue)
             }
         }
+        NumberEntryOverlay(
+            entry = when (overlay) {
+                Overlay.GUIDE -> guideNumberEntry
+                Overlay.NONE -> numberEntry
+                else -> ""
+            },
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
     }
 }

@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import dev.homelabtv.data.BroadcastMediaInfo
 import dev.homelabtv.data.ChannelGuide
 import dev.homelabtv.data.GuideGenreIndex
 import dev.homelabtv.data.GuideSlot
@@ -76,12 +77,14 @@ import dev.homelabtv.data.channelMajor
 import dev.homelabtv.data.channelMinor
 import dev.homelabtv.data.episodeLine
 import dev.homelabtv.data.normalizeChannelNumber
+import dev.homelabtv.data.programMetadataLine
 import dev.homelabtv.theme.AppBackground
 import dev.homelabtv.theme.JellyfinBlue
 import dev.homelabtv.theme.SurfaceColor
 import dev.homelabtv.theme.SurfaceLight
 import dev.homelabtv.theme.TextPrimary
 import dev.homelabtv.theme.TextSecondary
+import dev.homelabtv.ui.guideChannelIndex
 import dev.homelabtv.ui.components.FlagBadge
 import dev.homelabtv.ui.components.formatClock
 import dev.homelabtv.ui.components.formatDay
@@ -138,6 +141,10 @@ fun GuideScreen(
     onToggleReminder: (ChannelGuide, Program) -> Unit = { _, _ -> },
     genreIndex: GuideGenreIndex = GuideGenreIndex.EMPTY,
     metrics: GuideLayoutMetrics = GuideDensity.STANDARD.metrics,
+    initialChannelId: Long? = null,
+    liveMedia: BroadcastMediaInfo = BroadcastMediaInfo.EMPTY,
+    channelJump: Pair<Long, String>? = null,
+    onChannelJumpHandled: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
@@ -190,10 +197,11 @@ fun GuideScreen(
     // Resolve the tuned channel before LazyColumn's first layout so the viewer
     // never sees the top of the lineup before jumping to the intended row.
     val target = normalizeChannelNumber(initialChannelNumber)
-    val startRow = remember(rows, target) {
-        if (target.isEmpty()) 0
-        else rows.indexOfFirst { normalizeChannelNumber(it.channel.physical_channel) == target }
-            .let { if (it >= 0) it else 0 }
+    val startRow = remember(rows, target, initialChannelId) {
+        initialChannelId?.let { id ->
+            rows.indexOfFirst { it.channel.tunerChannelId == id }.takeIf { it >= 0 }
+        } ?: rows.indexOfFirst { target.isNotEmpty() && normalizeChannelNumber(it.channel.physical_channel) == target }
+            .coerceAtLeast(0)
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = startRow)
 
@@ -323,8 +331,29 @@ fun GuideScreen(
 
     // Restore the same channel at a new time when the display window changes.
     // On initial open, select the live channel and current time as before.
-    LaunchedEffect(rows.isNotEmpty(), windowStart) {
+    var handledChannelJump by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    LaunchedEffect(rows.isNotEmpty(), windowStart, channelJump) {
         if (rows.isNotEmpty()) {
+            if (channelJump != null && channelJump != handledChannelJump) {
+                handledChannelJump = channelJump
+                val number = channelJump.second
+                val row = guideChannelIndex(number, rows.map { it.channel.physical_channel })
+                if (row != null) {
+                    // Preserve the currently browsed date/time. Focus only;
+                    // never select the program or change the live tuner.
+                    val pending = pendingFocus
+                    pendingFocus = null
+                    val time = (pending?.time ?: anchorTime).coerceIn(windowStart, windowEnd - 1)
+                    Log.d(GUIDE_TAG, "number jump: $number -> row=$row time=$time")
+                    focusRow(row, pageStart = row, time = time, horizontalScrollOffset = pending?.scrollOffset)
+                    onChannelJumpHandled(number, true)
+                    return@LaunchedEffect
+                }
+                Log.d(GUIDE_TAG, "number jump: $number not found")
+                onChannelJumpHandled(number, false)
+                // Fall through to restore the previously focused cell if a
+                // numeric lookup interrupted initial/window focus restoration.
+            }
             val pending = pendingFocus
             val row = (pending?.row ?: focusedRowIndex ?: startRow).coerceIn(rows.indices)
             val time = (pending?.time ?: anchorTime).coerceIn(windowStart, windowEnd - 1)
@@ -355,7 +384,7 @@ fun GuideScreen(
     ) {
         // Hero is transparent in the top-right corner so the underlying TvView
         // (positioned there by MainActivity) shows through as a mini player.
-        HeroPanel(focusedCell, genreIndex, metrics)
+        HeroPanel(focusedCell, genreIndex, metrics, initialChannelId, liveMedia)
         Column(Modifier.weight(1f).fillMaxWidth().background(AppBackground)) {
             if (rows.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -441,6 +470,7 @@ private fun NavigationLegend(modifier: Modifier = Modifier) {
         LegendItem("\u2191 \u2193", "Channel")
         LegendItem("\u2190 \u2192", "Time")
         LegendItem("CH+ / CH-", "Page")
+        LegendItem("0-9", "Jump")
         LegendItem("RED", "Back 12h", Color(0xFF952C35))
         LegendItem("GREEN", "Forward 12h", Color(0xFF22623B))
         LegendItem("BLUE", "Top now", Color(0xFF255B97))
@@ -477,7 +507,18 @@ private fun HeroPanel(
     focused: Pair<ChannelGuide, Program?>?,
     genreIndex: GuideGenreIndex,
     metrics: GuideLayoutMetrics,
+    liveChannelId: Long?,
+    liveMedia: BroadcastMediaInfo,
 ) {
+    // Recheck the currently airing slot periodically even if the guide
+    // stays open. This affects only the metadata, not the grid or focus.
+    var liveNow by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            liveNow = System.currentTimeMillis()
+        }
+    }
     // Reserve the exact space occupied by the live preview plus a small
     // gutter. The extra horizontal room lets descriptions wrap less often.
     val detailsEnd = (metrics.previewWidth + metrics.previewEnd + 20).dp
@@ -569,10 +610,21 @@ private fun HeroPanel(
                         FlagBadge(program?.flag)
                     }
                 }
+                // Only use the actual tuner signal for the exact currently
+                // tuned row and currently airing program (not duplicates or
+                // listings on another channel/time).
+                val signal = liveMedia.takeIf {
+                    liveChannelId != null && channel.tunerChannelId == liveChannelId &&
+                        start != null && stop != null && liveNow in start until stop
+                }
+                val metadata = programMetadataLine(
+                    program, signal, guide = true, channelVideoFormat = channel.channelVideoFormat,
+                )
                 val episodeLine = program?.episodeLine() ?: ""
-                if (episodeLine.isNotEmpty()) {
+                val metaLine = listOf(metadata, episodeLine).filter { it.isNotEmpty() }.joinToString(" · ")
+                if (metaLine.isNotEmpty()) {
                     Text(
-                        episodeLine,
+                        metaLine,
                         color = JellyfinBlue,
                         fontSize = metrics.heroMetaSize.sp,
                         lineHeight = metrics.heroMetaLine.sp,

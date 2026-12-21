@@ -112,6 +112,41 @@ class ProgramGenreTest {
     }
 
     @Test
+    fun `lineup audit fills missing categories and fixes generic entertainment tags`() {
+        val generic = listOf("Series", "True")
+        val entertainment = listOf("Entertainment", "Series")
+        val cases = listOf(
+            Triple("60 Minutes", generic, ProgramGenre.NEWS),
+            Triple("History with David Rubenstein", generic, ProgramGenre.FACTUAL),
+            Triple("Independent Lens", generic, ProgramGenre.FACTUAL),
+            Triple("America's Heartland", generic, ProgramGenre.FACTUAL),
+            Triple("Prosecuting Evil with Kelly Siegler", listOf("Other", "Series"), ProgramGenre.REALITY),
+            Triple("Crime Exposé with Nancy O'Dell", generic, ProgramGenre.REALITY),
+            Triple("Acércate a Rocío", generic, ProgramGenre.TALK_SHOW),
+            Triple("Full Measure with Sharyl Attkisson", generic, ProgramGenre.NEWS),
+            Triple("FBI", entertainment, ProgramGenre.DRAMA),
+            Triple("Bonanza", entertainment, ProgramGenre.DRAMA),
+            Triple("Law & Order: Special Victims Unit", entertainment, ProgramGenre.DRAMA),
+            Triple("Lyla in the Loop", entertainment, ProgramGenre.CHILDREN),
+            Triple("Super Why's Comic Book Adventures", entertainment, ProgramGenre.CHILDREN),
+            Triple("Travel the Road", generic, ProgramGenre.RELIGIOUS),
+            Triple("Me caigo de risa", generic, ProgramGenre.GAME_SHOW),
+        )
+        for ((title, tags, expected) in cases) {
+            assertEquals(title, expected, classifyProgramGenre(tags, title = title))
+        }
+
+        // Only exact titles are corrected; ambiguous and placeholder data stay neutral.
+        assertEquals(ProgramGenre.MOVIE, classifyProgramGenre(listOf("Movie"), title = "Lethal Weapon"))
+        assertEquals(ProgramGenre.DRAMA, classifyProgramGenre(entertainment, title = "Lethal Weapon"))
+        assertEquals(ProgramGenre.PAID, classifyProgramGenre(listOf("Paid", "Series"), title = "60 Minutes"))
+        assertEquals(ProgramGenre.OTHER, classifyProgramGenre(generic, title = "60 Minutes of Music"))
+        assertEquals(ProgramGenre.OTHER, classifyProgramGenre(generic, title = "The Doctors"))
+        assertEquals(ProgramGenre.OTHER, classifyProgramGenre(generic, title = "Informational Programming"))
+        assertEquals(ProgramGenre.OTHER, classifyProgramGenre(listOf("News", "To Be Announced"), title = "To Be Announced"))
+    }
+
+    @Test
     fun `older caches and generic categories remain neutral`() {
         assertEquals(ProgramGenre.OTHER, classifyProgramGenre(null))
         assertEquals(ProgramGenre.OTHER, classifyProgramGenre(listOf("Series", "Other", "Miscellaneous")))

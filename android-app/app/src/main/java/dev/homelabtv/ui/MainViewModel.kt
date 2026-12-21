@@ -2,6 +2,8 @@ package dev.homelabtv.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -16,26 +18,20 @@ import dev.homelabtv.data.GuideRepository
 import dev.homelabtv.data.GuideState
 import dev.homelabtv.data.PhysicalChannel
 import dev.homelabtv.data.Program
+import dev.homelabtv.data.ScannedStation
+import dev.homelabtv.data.TunerPreference
 import dev.homelabtv.data.XmltvTime
+import dev.homelabtv.data.auditLineup
 import dev.homelabtv.data.channelMajor
 import dev.homelabtv.data.channelMinor
 import dev.homelabtv.data.normalizeChannelNumber
-import dev.homelabtv.data.numberPrefixComplete
+import dev.homelabtv.data.preferredLineup
 import dev.homelabtv.ui.guide.GuideDensity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 data class Reminder(val channel: String, val title: String, val startMillis: Long)
-
-enum class NumberEntryMode {
-    /** Learn from the scanned lineup: complete a prefix as soon as it's unambiguous. */
-    AUTO,
-    /** Majors are always two digits: 6.1 is typed "06". */
-    LEADING_ZERO,
-    /** A first digit above the configurable threshold completes the major by itself. */
-    QUICK,
-}
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -45,11 +41,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val guideState: StateFlow<GuideState> = guideRepository.state
 
+    private var scannedChannels = listOf<PhysicalChannel>()
+
+    var tunerPreference by mutableStateOf(TunerPreference.fromPreference(prefs.getString("tuner_preference", null)))
+        private set
+
     var physicalChannels by mutableStateOf(listOf<PhysicalChannel>())
         private set
 
     var currentChannelIndex by mutableIntStateOf(0)
         private set
+    private var previousChannelIndex = -1
 
     var serverUrl by mutableStateOf(prefs.getString("server_url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
         private set
@@ -94,47 +96,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         else NumberEntryMode.AUTO
     }
 
-    private fun lineupMajors(): Set<String> =
-        physicalChannels
-            .map { normalizeChannelNumber(it.displayNumber).substringBefore('.') }
-            .map { it.trimStart('0').ifEmpty { "0" } }
-            .toSet()
+    /** Number entry uses the same rules in live TV and the guide. */
+    fun isMajorEntryComplete(prefix: String): Boolean =
+        majorEntryComplete(prefix, physicalChannels.map { it.displayNumber }, numberEntryMode, quickThreshold)
 
-    private fun lineupMinors(major: Int): Set<String> =
-        physicalChannels
-            .filter { channelMajor(it.displayNumber) == major }
-            .map { normalizeChannelNumber(it.displayNumber).substringAfter('.', "") }
-            .filter { it.isNotEmpty() }
-            .toSet()
-
-    /** Should the typed major prefix auto-complete (jump to the decimal part)? */
-    fun isMajorEntryComplete(prefix: String): Boolean {
-        if (prefix.isEmpty()) return false
-        return when (numberEntryMode) {
-            NumberEntryMode.LEADING_ZERO -> prefix.length >= 2
-            NumberEntryMode.QUICK ->
-                prefix.length >= 2 || prefix.first() - '0' > quickThreshold
-            NumberEntryMode.AUTO -> {
-                val majors = lineupMajors()
-                when {
-                    majors.isEmpty() -> prefix.length >= 2 // no lineup to learn from
-                    prefix == "0" -> false // explicit leading-zero entry still works
-                    prefix.startsWith("0") -> true // "06" -> major 6
-                    else -> numberPrefixComplete(prefix, majors) || prefix.length >= 3
-                }
-            }
-        }
-    }
-
-    /** Should a typed "major.minor" entry commit immediately (no 2s wait)? */
-    fun isMinorEntryComplete(entry: String): Boolean {
-        val minorPart = entry.substringAfter('.', "")
-        if (minorPart.length >= 2) return true
-        if (minorPart.isEmpty() || numberEntryMode != NumberEntryMode.AUTO) return false
-        val major = entry.substringBefore('.').toIntOrNull() ?: return false
-        val minors = lineupMinors(major)
-        return minors.isNotEmpty() && numberPrefixComplete(minorPart, minors)
-    }
+    fun isMinorEntryComplete(entry: String): Boolean =
+        minorEntryComplete(entry, physicalChannels.map { it.displayNumber }, numberEntryMode)
 
     val fallbackInputId: String? by lazy { channelRepository.defaultTunerInputId() }
 
@@ -142,12 +109,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         get() = physicalChannels.getOrNull(currentChannelIndex)
 
     init {
-        physicalChannels = channelRepository.getPhysicalChannels()
-        currentChannelIndex = restoreLastChannelIndex()
+        scannedChannels = channelRepository.getPhysicalChannels()
+        applyTunerPreference()
         viewModelScope.launch {
             guideRepository.loadCache()
             while (true) {
-                guideRepository.refresh(serverUrl)
+                refreshGuide()
                 delay(REFRESH_INTERVAL_MS)
             }
         }
@@ -163,30 +130,86 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshNow() {
-        viewModelScope.launch { guideRepository.refresh(serverUrl) }
+        viewModelScope.launch { refreshGuide() }
+    }
+
+    private suspend fun refreshGuide() {
+        val url = serverUrl
+        if (!guideRepository.refresh(url) || url != serverUrl) return
+        // Only log after a successful live refresh, and only in debug builds.
+        val flags = getApplication<Application>().applicationInfo.flags
+        if ((flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0 || scannedChannels.isEmpty()) return
+        val audit = auditLineup(
+            scannedChannels.map { ScannedStation(it.displayNumber, it.displayName) },
+            guideState.value.channels,
+        )
+        Log.d("HomelabMapping", "Tuner rows=${audit.tunerRows}; distinct numbers=${audit.distinctNumbers}; " +
+            "server mappings=${audit.serverMappings}; exact matches=${audit.exactMatches}; " +
+            "unmapped=${audit.unmapped.size}; empty schedules=${audit.emptySchedules.size}; " +
+            "server-only=${audit.serverOnly.size}")
+        for (station in audit.unmapped) {
+            val fallback = station.nameFallbackNumbers.joinToString(", ").ifEmpty { "none" }
+            Log.d("HomelabMapping", "UNMAPPED ${station.number}: ${station.names.joinToString(" / ")}; name fallback=$fallback")
+        }
+        for (mapping in audit.emptySchedules) {
+            Log.d("HomelabMapping", "EMPTY SCHEDULE ${mapping.physical_channel}: ${mapping.name}")
+        }
+        for (mapping in audit.serverOnly) {
+            Log.d("HomelabMapping", "SERVER ONLY ${mapping.physical_channel}: ${mapping.name}")
+        }
+        Log.d("HomelabMapping", "Lineup comparison complete")
     }
 
     /** Re-query TvContract, e.g. after READ_TV_LISTINGS is granted or a channel rescan. */
     fun reloadChannels() {
-        val stayOn = currentChannel?.displayNumber
-        physicalChannels = channelRepository.getPhysicalChannels()
-        // Keep the viewer on the same channel number across a rescan when it still
-        // exists; otherwise fall back to whatever we last persisted, then index 0.
-        currentChannelIndex =
-            stayOn?.let { indexOfChannelNumber(it) }
-                ?: restoreLastChannelIndex()
+        scannedChannels = channelRepository.getPhysicalChannels()
+        applyTunerPreference()
+    }
+
+    fun updateTunerPreference(preference: TunerPreference) {
+        if (preference == tunerPreference) return
+        tunerPreference = preference
+        prefs.edit().putString("tuner_preference", tunerPreference.name).apply()
+        applyTunerPreference()
+        rememberCurrentChannel()
+    }
+
+    private fun applyTunerPreference() {
+        val stayOn = currentChannel
+        val previous = physicalChannels.getOrNull(previousChannelIndex)
+        physicalChannels = preferredLineup(
+            scannedChannels, tunerPreference, PhysicalChannel::displayNumber, PhysicalChannel::broadcastStandard,
+        )
+        // Prefer the exact tuner row, then its virtual number. If the current
+        // version was hidden, select its remaining counterpart automatically.
+        currentChannelIndex = stayOn?.let { indexOfChannelId(it.id, it.displayNumber) ?: indexOfChannelNumber(it.displayNumber) }
+            ?: restoreLastChannelIndex()
+        // Don't let jump-back indices point at unrelated rows after filtering.
+        previousChannelIndex = previous?.let {
+            indexOfChannelId(it.id, it.displayNumber) ?: indexOfChannelNumber(it.displayNumber)
+        }?.takeIf { it != currentChannelIndex } ?: -1
+        Log.d("HomelabLineup", "${tunerPreference.label}: ${physicalChannels.size}/${scannedChannels.size} channels visible")
     }
 
     private fun restoreLastChannelIndex(): Int {
         val saved = prefs.getString("last_channel", null) ?: return 0
-        return indexOfChannelNumber(saved) ?: 0
+        val savedId = prefs.getLong("last_channel_id", -1L)
+        return indexOfChannelId(savedId, saved) ?: indexOfChannelNumber(saved) ?: 0
+    }
+
+    private fun indexOfChannelId(id: Long, displayNumber: String): Int? {
+        val target = normalizeChannelNumber(displayNumber)
+        return physicalChannels.indexOfFirst {
+            it.id == id && normalizeChannelNumber(it.displayNumber) == target
+        }.takeIf { it >= 0 }
     }
 
     private fun indexOfChannelNumber(displayNumber: String): Int? {
         val target = normalizeChannelNumber(displayNumber)
-        return physicalChannels
-            .indexOfFirst { normalizeChannelNumber(it.displayNumber) == target }
-            .takeIf { it >= 0 }
+        val preferred = tunerPreference.preferred
+        val matches = physicalChannels.withIndex().filter { normalizeChannelNumber(it.value.displayNumber) == target }
+        return (matches.firstOrNull { preferred != null && it.value.broadcastStandard == preferred }
+            ?: matches.firstOrNull())?.index
     }
 
     fun updateServerUrl(url: String) {
@@ -196,14 +219,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ----- channel selection (tracks the previous channel for jump-back) -----
 
-    private var previousChannelIndex = -1
-
     private fun selectChannel(index: Int) {
         if (index == currentChannelIndex || index !in physicalChannels.indices) return
         previousChannelIndex = currentChannelIndex
         currentChannelIndex = index
-        // Remember by channel number (stable across rescans, unlike the index)
-        prefs.edit().putString("last_channel", physicalChannels[index].displayNumber).apply()
+        rememberCurrentChannel()
+    }
+
+    private fun rememberCurrentChannel() {
+        // Keep both the exact tuner row and a rescan-safe channel number.
+        val selected = currentChannel ?: return
+        prefs.edit()
+            .putString("last_channel", selected.displayNumber)
+            .putLong("last_channel_id", selected.id)
+            .apply()
     }
 
     /** Swap back to the channel watched before this one ("last channel" key). */
@@ -239,7 +268,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ?: majorMatches.minByOrNull { minorOf(it.value) }
             }
         if (match == null) return false
-        selectChannel(match.index)
+        selectChannel(indexOfChannelNumber(match.value.displayNumber) ?: match.index)
         return true
     }
 
@@ -250,7 +279,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Tune to the physical channel a guide row is mapped to. False if no tuner match. */
     fun tuneTo(guide: ChannelGuide): Boolean {
         val target = normalizeChannelNumber(guide.physical_channel)
-        val index = physicalChannels.indexOfFirst { normalizeChannelNumber(it.displayNumber) == target }
+        val index = guide.tunerChannelId?.let { indexOfChannelId(it, target) }
+            ?: indexOfChannelNumber(target) ?: -1
         if (index >= 0) {
             selectChannel(index)
             return true

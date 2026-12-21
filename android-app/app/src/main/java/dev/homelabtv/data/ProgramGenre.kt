@@ -54,11 +54,18 @@ private val REALITY_TITLE_OVERRIDES = setOf(
     "mathis court with judge mathis", "we the people with judge lauren lake",
     "veredicto final", "growing up gotti", "ozzy and jack s world detour",
     "the siders 16 ohio house of horrors", "how not to hire a hitman",
+    // Exact-title corrections from the December 20 lineup audit.
+    "prosecuting evil with kelly siegler", "crime expose with nancy o dell", "hell s kitchen",
+    "harlan coben s final twist", "police 24 7", "police 24 7 on the beat", "rica famosa latina",
+    "entrepreneur elevator pitch", "make48", "mi sueno es bailar",
 )
 private val NEWS_TITLE_OVERRIDES = setOf(
     "inside edition", "inside edition weekend", "dateline", "dateline nbc",
     "dateline secrets uncovered", "dateline unforgettable", "48 hours",
     "america s voice live",
+    // Exact-title corrections from the December 20 lineup audit.
+    "60 minutes", "full measure with sharyl attkisson", "inside politics nashville",
+    "esta semana con ilia calderon y enrique acevedo",
 )
 private val TALK_SHOW_TITLES = setOf(
     "the tonight show starring jimmy fallon", "jimmy kimmel live",
@@ -68,11 +75,20 @@ private val TALK_SHOW_TITLES = setOf(
     "the suki and scott show", "top influencers talk show",
     "the ramsey show", "big biz show", "beyond the brand", "screen chatter",
     "firing line with margaret hoover", "la mesa caliente", "desiguales",
+    // Exact-title corrections from the December 20 lineup audit.
+    "acercate a rocio", "the open mind", "live from the lbj library with mark updegrove",
+    "story in the public square", "balancing act with john katko",
+    "perspectives with alana mclaughlin", "out about today in nashville", "talk with audrey",
+    "el chal con pao sasso", "el vicky van show", "rock review", "laura flanders friends",
+    "tu conexion", "tianliang s talk show",
 )
-// This specific TV game show is incorrectly tagged Sports by TitanTV.
-// Keep the general game-show fallback separate to avoid overriding movies
-// or other series with an ambiguous title.
-private val GAME_SHOW_TITLE_OVERRIDES = setOf("scrabble")
+// Scrabble is incorrectly tagged Sports by TitanTV. Keep audited game-show
+// corrections separate from the general fallback for potentially ambiguous titles.
+private val GAME_SHOW_TITLE_OVERRIDES = setOf(
+    "scrabble",
+    // Exact-title corrections from the December 20 lineup audit.
+    "me caigo de risa",
+)
 private val GAME_SHOW_TITLES = setOf(
     "jeopardy", "wheel of fortune", "family feud", "celebrity family feud",
     "the price is right", "the price is right at night", "lets make a deal",
@@ -106,6 +122,18 @@ private val LIFESTYLE_TITLE_OVERRIDES = setOf(
     "cabela s deer gear", "bc outdoors sport fishing tv", "wingshooting usa",
     "angling edge adventures", "the outdoorsman with max mcneely",
     "fishing and hunting texas", "fishing hunting texas",
+    // Exact-title corrections from the December 20 lineup audit.
+    "history with david rubenstein", "america s heartland", "america s heartland classics",
+    "local usa", "independent lens", "crime and punishment in america", "flavor of poland",
+    "view finders", "world s greatest cemeteries", "mary berry s ultimate christmas",
+    "celebrity antiques road trip", "start up", "fork hammer", "japanology plus", "journeys in japan",
+    "science world", "beautiful taiwan", "elizabeth stanton s great big world",
+    "small town big deal christmas across america", "the famous authors series", "canfield roots",
+    "the legacy list with matt paxton", "coop dreams",
+    "the healing mind overcoming anxiety worry and stress with dr martin rossman",
+    "curiosity los secretos del universo", "curiosity ciencia para genios malvados",
+    "curiosity ingenieria del futuro", "curiosity gigantes",
+    "apollo 8 mankind s epic journey", "world war ii chronicles",
 )
 private val SCRIPTED_TITLE_OVERRIDES = setOf(
     "macgyver", "walker texas ranger", "bones", "wanted dead or alive",
@@ -114,18 +142,39 @@ private val SCRIPTED_TITLE_OVERRIDES = setOf(
     "rin tin tin k9 cop", "triunfo del amor", "amor en navidad",
     "reina de corazones", "sabor a ti entre historias y secretos",
     "tierra de amor y coraje", "infinito amor", "rosario tijeras",
+    // Exact-title corrections from the December 20 lineup audit.
+    "bonanza", "fbi", "law order special victims unit", "the roy rogers show", "the texan",
+    "tour of duty", "father dowling mysteries", "lethal weapon",
 )
 private val COMEDY_TITLE_OVERRIDES = setOf("george lopez", "half half")
 private val CHILDREN_TITLE_OVERRIDES = setOf(
     "rosie s rules", "alma s way", "the reading league s reading buddies",
     "timeless tales from hallmark", "the woody woodpecker and casper hour",
+    // Exact-title corrections from the December 20 lineup audit.
+    "lyla in the loop", "super why s comic book adventures", "skillsville",
+    "how the grinch stole christmas", "linus the lionhearted", "a miser brothers christmas",
+    "the little rascals christmas special",
 )
 private val RELIGIOUS_TITLE_OVERRIDES = setOf(
     "god tv today", "o holy night of worship", "a significant life",
     "fwc music", "praise music videos", "worship extreme", "gaither gospel hour",
     "awaken the wonder caleb wampler", "700 club classic",
+    // Exact-title corrections from the December 20 lineup audit.
+    "travel the road", "amazing facts tv programming", "jonathan shuttlesworth",
 )
-private val ENTERTAINMENT_TITLE_OVERRIDES = setOf("gameloop", "game loop")
+private val ENTERTAINMENT_TITLE_OVERRIDES = setOf(
+    "gameloop", "game loop",
+    // Exact-title corrections from the December 20 lineup audit.
+    "trutv top funniest", "family film and tv awards", "celebration of service to america awards",
+    "the broadway show w tamsen fadal", "trans siberian orchestra the ghost of christmas eve",
+    "peace on earth christmas with the tabernacle choir",
+    "season of light christmas with the tabernacle choir",
+    "the st olaf christmas festival our hope for years to come", "the spirit of christmas",
+    "voice of hope", "2026 magnificent mile lights festival",
+    "disney parks magical christmas day parade", "the 94th annual hollywood christmas parade",
+    "best christmas movies ever", "the top 12 greatest christmas movies of all time",
+    "vix musica sessions",
+)
 private val PAID_TITLE_OVERRIDES = setOf(
     "paid program", "paid programming", "programa pagado",
     "liquidation channel programming", "super smackdown doorbusters",
