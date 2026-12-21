@@ -25,25 +25,28 @@ class BroadcastMediaInfoTest {
     }
 
     @Test
-    fun programMetadataSeparatesLiveAndScheduledFormats() {
+    fun programMetadataSeparatesMeasuredAndScheduledFormats() {
         val program = Program(
             "Example", null, null, null, null, null,
             ratings = listOf("TVPG", "tv-pg"), video_quality = "HDTV", audio_format = "stereo",
         )
         val live = BroadcastMediaInfo(1920, 1080, audioEncoding = "audio/eac3", audioChannels = 6)
-        assertEquals("TV-PG · HD 1920×1080 · Dolby Digital Plus · 6 ch", programMetadataLine(program, live))
-        assertEquals("TV-PG · Live: HD · Dolby Digital Plus · 6 ch", programMetadataLine(program, live, guide = true))
+        assertEquals("TV-PG · Video: HD 1920×1080 · Audio: Dolby Digital Plus · 6 ch", programMetadataLine(program, live))
+        assertEquals("TV-PG · Video: HD · Audio: Dolby Digital Plus · 6 ch", programMetadataLine(program, live, guide = true))
         assertEquals("TV-PG · Listed: HD · Stereo", programMetadataLine(program, guide = true))
-        assertEquals("TV-PG · HD 1920×1080 · Listed: Stereo", programMetadataLine(program, BroadcastMediaInfo(1920, 1080)))
+        assertEquals("TV-PG · Video: HD 1920×1080 · Listed: Stereo", programMetadataLine(program, BroadcastMediaInfo(1920, 1080)))
     }
 
     @Test
     fun compactAudioShowsPartialTrackMetadata() {
         val languageOnly = BroadcastMediaInfo(audioLanguage = "eng")
         assertEquals("English", languageOnly.audioLabel())
+        assertEquals("Audio: English", programMetadataLine(null, languageOnly, guide = true))
+        assertEquals("Audio: English", programMetadataLine(null, languageOnly))
+        assertEquals("Video: HD", programMetadataLine(null, BroadcastMediaInfo(1920, 1080), guide = true))
         val rateAndLanguage = BroadcastMediaInfo(audioSampleRate = 48000, audioLanguage = "eng")
         assertEquals("48 kHz · English", rateAndLanguage.audioLabel())
-        assertEquals("Live: 48 kHz · English", programMetadataLine(null, rateAndLanguage, guide = true))
+        assertEquals("Audio: 48 kHz · English", programMetadataLine(null, rateAndLanguage, guide = true))
         assertEquals("Stereo · English", BroadcastMediaInfo(audioChannels = 2, audioSampleRate = 48000, audioLanguage = "en-US").audioLabel())
         assertEquals("Stereo · 48 kHz · English", BroadcastMediaInfo(audioChannels = 2, audioSampleRate = 48000, audioLanguage = "en-US").audioLabel(true))
         assertNull(BroadcastMediaInfo(audioLanguage = "und").audioLabel())
@@ -58,7 +61,7 @@ class BroadcastMediaInfoTest {
         assertNull(channelVideoFormatLabel(null))
         assertEquals("Channel: HD 1080i", programMetadataLine(null, channelVideoFormat = "VIDEO_FORMAT_1080I"))
         assertEquals(
-            "HD 1280×720",
+            "Video: HD 1280×720",
             programMetadataLine(null, BroadcastMediaInfo(1280, 720), channelVideoFormat = "VIDEO_FORMAT_1080I"),
         )
     }
@@ -67,7 +70,7 @@ class BroadcastMediaInfoTest {
     fun partialAudioDoesNotHideListedAudioFormat() {
         val program = Program("Example", null, null, null, null, null, audio_format = "stereo")
         assertEquals(
-            "English · Channel: HD 1080i · Listed: Stereo",
+            "Audio: English · Channel: HD 1080i · Listed: Stereo",
             programMetadataLine(program, BroadcastMediaInfo(audioLanguage = "en"), channelVideoFormat = "VIDEO_FORMAT_1080I"),
         )
     }

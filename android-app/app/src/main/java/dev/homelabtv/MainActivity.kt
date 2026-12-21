@@ -299,6 +299,7 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
     }
     val guideNumbers = remember(guideChannels) { guideChannels.map { it.physical_channel } }
     var guideNumberEntry by remember { mutableStateOf("") }
+    var guideCategoryPickerOpen by remember { mutableStateOf(false) }
     var guideEntryActionKey by remember { mutableStateOf<Int?>(null) }
     var guideJumpSequence by remember { mutableLongStateOf(0L) }
     var guideChannelJump by remember { mutableStateOf<Pair<Long, String>?>(null) }
@@ -318,6 +319,7 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
             guideNumberEntry = ""
             guideEntryActionKey = null
             guideChannelJump = null
+            guideCategoryPickerOpen = false
             return@LaunchedEffect
         }
         // Let OK commit explicitly, or wait after the final digit. Unlike
@@ -408,6 +410,14 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                 }
                 if (overlay == Overlay.GUIDE) {
                     val key = nativeEvent.keyCode
+                    if (key == KeyEvent.KEYCODE_INFO || key == KeyEvent.KEYCODE_MENU) {
+                        if (event.type == KeyEventType.KeyUp && !nativeEvent.isCanceled) {
+                            guideNumberEntry = ""
+                            guideEntryActionKey = null
+                            guideCategoryPickerOpen = true
+                        }
+                        return@onPreviewKeyEvent true
+                    }
                     val digit = digitFor(key)
                     val separator = isChannelSeparator(key)
                     if (digit != null || separator) {
@@ -628,6 +638,15 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                 GuideScreen(
                     channels = guideChannels,
                     channelJump = guideChannelJump,
+                    categoryPickerOpen = guideCategoryPickerOpen,
+                    categoryScope = viewModel.guideCategoryScope,
+                    onCategoryScopeChange = viewModel::updateGuideCategoryScope,
+                    onOpenCategoryPicker = {
+                        guideNumberEntry = ""
+                        guideEntryActionKey = null
+                        guideCategoryPickerOpen = true
+                    },
+                    onDismissCategoryPicker = { guideCategoryPickerOpen = false },
                     onChannelJumpHandled = { number, found ->
                         if (!found) toast = "Channel $number not found"
                     },

@@ -150,8 +150,9 @@ internal fun programMetadataLine(
     val labels = ratingLabels(program?.ratings).toMutableList()
     val video = if (guide) signal?.videoQuality else signal?.videoLabel(detailed)
     val audio = signal?.audioLabel(detailed)
-    val actual = listOfNotNull(video, audio).joinToString(" · ")
-    if (actual.isNotEmpty()) labels.add(if (guide) "Live: $actual" else actual)
+    // Track properties are not evidence that the program is airing live.
+    video?.let { labels.add("Video: $it") }
+    audio?.let { labels.add("Audio: $it") }
     if (signal?.videoQuality == null) {
         channelVideoFormatLabel(channelVideoFormat)?.let { labels.add("Channel: $it") }
     }

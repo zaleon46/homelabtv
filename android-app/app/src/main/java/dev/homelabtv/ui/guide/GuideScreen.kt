@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +58,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +93,7 @@ import dev.homelabtv.ui.components.formatDay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 private const val GUIDE_TAG = "HomelabGuide"
@@ -108,6 +111,7 @@ private fun widthFor(startMillis: Long, stopMillis: Long): Dp =
     (((stopMillis - startMillis) / 60000f) * DP_PER_MINUTE).dp
 
 private data class GridRow(
+    val lineupIndex: Int,
     val channel: ChannelGuide,
     val slots: List<GuideSlot>,
     val requesters: List<FocusRequester>,
@@ -119,7 +123,13 @@ private data class PreparedGuide(
     val range: GuideTimeRange,
 )
 
-private data class PendingGuideFocus(val row: Int, val time: Long, val scrollOffset: Int)
+private data class PendingGuideFocus(
+    val row: Int,
+    val time: Long,
+    val scrollOffset: Int,
+    val channel: ChannelGuide? = null,
+    val topEdge: Boolean? = null,
+)
 
 /**
  * Jellyfin-style full-screen guide: focused-program hero and live mini player on
@@ -145,6 +155,11 @@ fun GuideScreen(
     liveMedia: BroadcastMediaInfo = BroadcastMediaInfo.EMPTY,
     channelJump: Pair<Long, String>? = null,
     onChannelJumpHandled: (String, Boolean) -> Unit = { _, _ -> },
+    categoryPickerOpen: Boolean = false,
+    categoryScope: GuideCategoryScope = GuideCategoryScope.VISIBLE,
+    onCategoryScopeChange: (GuideCategoryScope) -> Unit = {},
+    onOpenCategoryPicker: () -> Unit = {},
+    onDismissCategoryPicker: () -> Unit = {},
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
@@ -184,15 +199,51 @@ fun GuideScreen(
 
     // Only compose slots from a 24-hour view, rather than rendering all seven
     // days in each of the visible channel rows.
-    val rows = remember(prepared, windowStart, windowEnd) {
+    val allRows = remember(prepared, windowStart, windowEnd) {
         val started = SystemClock.elapsedRealtime()
-        val result = prepared.channels.map { ch ->
+        val result = prepared.channels.mapIndexed { index, ch ->
             val slots = buildSlots(ch.safePrograms, windowStart, windowEnd, prepared.timeCache::parse)
-            GridRow(ch, slots, slots.map { FocusRequester() })
+            GridRow(index, ch, slots, slots.map { FocusRequester() })
         }
         Log.d(GUIDE_TAG, "rows prepared: ${result.size} channels in ${SystemClock.elapsedRealtime() - started} ms; view=$windowStart..$windowEnd")
         result
     }
+
+    // Measure the time axis itself (not the TV diagonal or channel column).
+    // Wait for horizontal scrolling to settle before rebuilding filtered rows.
+    var timelineWidthPx by remember { mutableStateOf(0) }
+    var settledOffset by remember(scrollState) { mutableStateOf(scrollState.value) }
+    var filterNavigationSequence by remember { mutableStateOf(0L) }
+    LaunchedEffect(scrollState) {
+        snapshotFlow { Triple(scrollState.value, scrollState.isScrollInProgress, pendingFocus != null) }
+            .collectLatest { (offset, scrolling, restoringFocus) ->
+                if (!scrolling && !restoringFocus) {
+                    delay(200)
+                    settledOffset = offset
+                }
+            }
+    }
+    val visibleRange = remember(windowStart, windowEnd, settledOffset, timelineWidthPx, density) {
+        visibleCategoryRange(windowStart, windowEnd, settledOffset, timelineWidthPx,
+            DP_PER_MINUTE.toDouble() * density.density)
+    }
+    val searchRange = remember(visibleRange, categoryScope, range.end) {
+        visibleRange?.let { categorySearchRange(it, categoryScope, range.end) }
+    }
+
+    // Keep the time axis intact; unrelated programs in matching rows are muted.
+    var selectedGenre by remember { mutableStateOf<ProgramGenre?>(null) }
+    val matchingRows = remember(allRows, selectedGenre, genreIndex, searchRange) {
+        val category = selectedGenre
+        val query = searchRange
+        if (category == null || query == null) allRows else allRows.filter { row ->
+            channelMatchesCategory(
+                row.channel, row.slots, windowEnd, query, category, genreIndex, prepared.timeCache::parse,
+            )
+        }
+    }
+    // A no-match result must still allow time navigation and another search.
+    val rows = if (matchingRows.isEmpty() && selectedGenre != null) allRows else matchingRows
 
     // Resolve the tuned channel before LazyColumn's first layout so the viewer
     // never sees the top of the lineup before jumping to the intended row.
@@ -289,7 +340,18 @@ fun GuideScreen(
         val nextStart = guideViewStartForTime(destination, windowStart, range)
         Log.d(GUIDE_TAG, "time jump: row=$rowIndex from=$anchorTime to=$destination view=$nextStart")
         if (nextStart == windowStart) {
-            focusRow(rowIndex, time = destination, horizontalJump = true)
+            if (selectedGenre != null && timelineWidthPx > 0) {
+                // Rebuild the matching lineup for the destination before
+                // restoring focus; the old category rows may no longer exist.
+                val offset = (scrollState.value + with(density) { widthFor(anchorTime, destination).roundToPx() })
+                    .coerceIn(0, scrollState.maxValue)
+                navigationJob?.cancel()
+                pendingFocus = PendingGuideFocus(rowIndex, destination, offset, channel = rows.getOrNull(rowIndex)?.channel)
+                settledOffset = offset
+                filterNavigationSequence++
+            } else {
+                focusRow(rowIndex, time = destination, horizontalJump = true)
+            }
         } else {
             // Keep the selected point at roughly the same horizontal screen
             // position when swapping the 24-hour view. Restore focus only
@@ -298,7 +360,7 @@ fun GuideScreen(
             val newOffset = (with(density) { widthFor(nextStart, destination).roundToPx() } - currentX)
                 .coerceAtLeast(0)
             navigationJob?.cancel()
-            pendingFocus = PendingGuideFocus(rowIndex, destination, newOffset)
+            pendingFocus = PendingGuideFocus(rowIndex, destination, newOffset, channel = rows.getOrNull(rowIndex)?.channel)
             requestedStart = nextStart
         }
     }
@@ -320,11 +382,19 @@ fun GuideScreen(
         if (destination.viewStart == windowStart) {
             // Also reset the horizontal scroll when the current 24-hour
             // window already contains now (e.g. after scrolling 12h ahead).
-            pendingFocus = null
-            focusRow(destination.row, time = destination.time, horizontalScrollOffset = offset)
+            if (selectedGenre != null && timelineWidthPx > 0) {
+                val clampedOffset = offset.coerceIn(0, scrollState.maxValue)
+                navigationJob?.cancel()
+                pendingFocus = PendingGuideFocus(destination.row, destination.time, clampedOffset, topEdge = top)
+                settledOffset = clampedOffset
+                filterNavigationSequence++
+            } else {
+                pendingFocus = null
+                focusRow(destination.row, time = destination.time, horizontalScrollOffset = offset)
+            }
         } else {
             navigationJob?.cancel()
-            pendingFocus = PendingGuideFocus(destination.row, destination.time, offset)
+            pendingFocus = PendingGuideFocus(destination.row, destination.time, offset, topEdge = top)
             requestedStart = destination.viewStart
         }
     }
@@ -332,9 +402,22 @@ fun GuideScreen(
     // Restore the same channel at a new time when the display window changes.
     // On initial open, select the live channel and current time as before.
     var handledChannelJump by remember { mutableStateOf<Pair<Long, String>?>(null) }
-    LaunchedEffect(rows.isNotEmpty(), windowStart, channelJump) {
+    var restoredGenre by remember { mutableStateOf<ProgramGenre?>(null) }
+    var restoredScope by remember { mutableStateOf(categoryScope) }
+    LaunchedEffect(rows, windowStart, channelJump, selectedGenre, categoryScope, categoryPickerOpen, filterNavigationSequence) {
+        navigationJob?.cancel()
+        if (categoryPickerOpen) return@LaunchedEffect
+        val categoryChanged = restoredGenre != selectedGenre || restoredScope != categoryScope
+        restoredGenre = selectedGenre
+        restoredScope = categoryScope
         if (rows.isNotEmpty()) {
             if (channelJump != null && channelJump != handledChannelJump) {
+                // Number entry is a direct lineup lookup, not a category
+                // search. Restore All before resolving the requested number.
+                if (selectedGenre != null) {
+                    selectedGenre = null
+                    return@LaunchedEffect
+                }
                 handledChannelJump = channelJump
                 val number = channelJump.second
                 val row = guideChannelIndex(number, rows.map { it.channel.physical_channel })
@@ -355,15 +438,54 @@ fun GuideScreen(
                 // numeric lookup interrupted initial/window focus restoration.
             }
             val pending = pendingFocus
-            val row = (pending?.row ?: focusedRowIndex ?: startRow).coerceIn(rows.indices)
-            val time = (pending?.time ?: anchorTime).coerceIn(windowStart, windowEnd - 1)
+            // Filtered row indexes can change with a new category or date.
+            // Prefer the exact previously focused tuner row (including duplicates).
+            val previousChannel = pending?.channel ?: focusedCell?.first
+            val previousRow = previousChannel?.let { channel ->
+                rows.indexOfFirst {
+                    if (channel.tunerChannelId != null) it.channel.tunerChannelId == channel.tunerChannelId
+                    else it.channel.tunerChannelId == null &&
+                        it.channel.physical_channel == channel.physical_channel &&
+                        it.channel.xmltv_id == channel.xmltv_id
+                }.takeIf { it >= 0 }
+            }
+            var row = when (pending?.topEdge) {
+                true -> 0
+                false -> rows.lastIndex
+                null -> (previousRow ?: pending?.row ?: focusedRowIndex ?: startRow).coerceIn(rows.indices)
+            }
+            var time = (pending?.time ?: anchorTime).coerceIn(windowStart, windowEnd - 1)
+            val category = selectedGenre
+            val viewport = visibleRange
+            if (category != null && viewport != null) {
+                // Preserve the browsed screen rather than jumping to a match
+                // far in the future, even with a longer look-ahead range.
+                time = time.coerceIn(viewport.start, viewport.end - 1)
+                // When a filter removes the focused row, select another
+                // matching visible program. Live-edge commands keep their
+                // explicit first/last-row destination.
+                if (pending?.topEdge == null && (categoryChanged || previousRow == null) && matchingRows.isNotEmpty()) {
+                    val matches = rows.flatMapIndexed { index, item ->
+                        matchingCategorySlots(item.slots, item.channel.displayName, category, genreIndex, viewport).map {
+                            GuideCategoryMatch(index, maxOf(it.startMillis, viewport.start), minOf(it.stopMillis, viewport.end))
+                        }
+                    }
+                    chooseCategoryFocus(matches, previousRow, time)?.let { match ->
+                        row = match.row
+                        time = time.coerceIn(match.start, match.stop - 1)
+                    }
+                }
+            }
             Log.d(GUIDE_TAG, "open/view: target=$target row=$row time=$time firstVisible=${listState.firstVisibleItemIndex} rows=${rows.size}")
             if (listState.layoutInfo.visibleItemsInfo.none { it.index == row }) {
                 listState.scrollToItem(row)
             }
             delay(150)
             pendingFocus = null
-            focusRow(row, time = time, horizontalScrollOffset = pending?.scrollOffset)
+            focusRow(
+                row, time = time,
+                horizontalScrollOffset = pending?.scrollOffset,
+            )
         }
     }
 
@@ -385,6 +507,12 @@ fun GuideScreen(
         // Hero is transparent in the top-right corner so the underlying TvView
         // (positioned there by MainActivity) shows through as a mini player.
         HeroPanel(focusedCell, genreIndex, metrics, initialChannelId, liveMedia)
+        CategoryFilterBar(
+            selected = selectedGenre,
+            matchCount = matchingRows.size,
+            scope = categoryScope,
+            onOpen = onOpenCategoryPicker,
+        )
         Column(Modifier.weight(1f).fillMaxWidth().background(AppBackground)) {
             if (rows.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -400,7 +528,7 @@ fun GuideScreen(
                     }
                 }
             } else {
-                TimeHeader(windowStart, windowEnd, now, scrollState)
+                TimeHeader(windowStart, windowEnd, now, scrollState, onViewportWidth = { timelineWidthPx = it })
                 // The footer gets the leftover space; the grid itself has
                 // exactly an integer number of rows, calculated in pixels to
                 // avoid fractional-density rounding errors on different TVs.
@@ -417,14 +545,15 @@ fun GuideScreen(
                                 modifier = Modifier.fillMaxWidth().height(gridHeight).clipToBounds(),
                                 userScrollEnabled = false,
                             ) {
-                                itemsIndexed(rows) { rowIndex, row ->
+                                itemsIndexed(rows, key = { _, row -> row.lineupIndex }) { rowIndex, row ->
                                     // Only disable automatic VERTICAL scrolling.
                                     // Keep the existing horizontal D-pad behavior.
                                     CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoView) {
-                                        key(windowStart) {
+                                        key(windowStart, row.channel.tunerChannelId, row.channel.physical_channel, row.channel.xmltv_id) {
                                             GuideRow(
                                                 row = row,
                                                 genreIndex = genreIndex,
+                                                selectedGenre = selectedGenre,
                                                 metrics = metrics,
                                                 windowStart = windowStart,
                                                 now = now,
@@ -457,6 +586,22 @@ fun GuideScreen(
                 }
             }
         }
+    }
+    if (categoryPickerOpen) {
+        GuideCategoryPicker(
+            selected = selectedGenre,
+            scope = categoryScope,
+            onSelect = { genre, scope ->
+                // The modal may have interrupted an animation. Use the
+                // actual displayed offset when applying a new filter.
+                pendingFocus = null
+                settledOffset = scrollState.value
+                selectedGenre = genre
+                onCategoryScopeChange(scope)
+                onDismissCategoryPicker()
+            },
+            onDismiss = onDismissCategoryPicker,
+        )
     }
 }
 
@@ -676,7 +821,13 @@ private fun GenreBadge(genre: ProgramGenre) {
 }
 
 @Composable
-private fun TimeHeader(windowStart: Long, windowEnd: Long, now: Long, scrollState: ScrollState) {
+private fun TimeHeader(
+    windowStart: Long,
+    windowEnd: Long,
+    now: Long,
+    scrollState: ScrollState,
+    onViewportWidth: (Int) -> Unit,
+) {
     val density = LocalDensity.current
     val visibleDay by remember(windowStart, scrollState, density) {
         derivedStateOf {
@@ -688,7 +839,7 @@ private fun TimeHeader(windowStart: Long, windowEnd: Long, now: Long, scrollStat
         Box(Modifier.width(CHANNEL_COL_WIDTH).fillMaxHeight().padding(start = 10.dp), contentAlignment = Alignment.CenterStart) {
             Text(visibleDay, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
-        Box(Modifier.weight(1f).horizontalScroll(scrollState, enabled = false)) {
+        Box(Modifier.weight(1f).onSizeChanged { onViewportWidth(it.width) }.horizontalScroll(scrollState, enabled = false)) {
             Row {
                 var t = windowStart
                 while (t < windowEnd) {
@@ -765,6 +916,7 @@ private fun Modifier.verticalGuideNav(
 private fun GuideRow(
     row: GridRow,
     genreIndex: GuideGenreIndex,
+    selectedGenre: ProgramGenre?,
     metrics: GuideLayoutMetrics,
     windowStart: Long,
     now: Long,
@@ -822,11 +974,13 @@ private fun GuideRow(
                         atEdge
                     }
                     when (slot) {
-                        is GuideSlot.Show ->
+                        is GuideSlot.Show -> {
+                            val genre = genreIndex.genre(channel.displayName, slot.program)
                             ProgramBlock(
                                 slot = slot,
                                 metrics = metrics,
-                                genre = genreIndex.genre(channel.displayName, slot.program),
+                                genre = genre,
+                                muted = selectedGenre != null && genre != selectedGenre,
                                 now = now,
                                 focusRequester = row.requesters[index],
                                 hasReminder =
@@ -840,6 +994,7 @@ private fun GuideRow(
                                 onMoveTime = onMoveTime,
                                 onMoveHorizontal = moveHorizontal,
                             )
+                        }
                         is GuideSlot.Gap ->
                             GapBlock(
                                 slot = slot,
@@ -865,6 +1020,7 @@ private fun ProgramBlock(
     slot: GuideSlot.Show,
     metrics: GuideLayoutMetrics,
     genre: ProgramGenre,
+    muted: Boolean,
     now: Long,
     focusRequester: FocusRequester,
     hasReminder: Boolean,
@@ -881,7 +1037,7 @@ private fun ProgramBlock(
     val isAiring = now in slot.startMillis until slot.stopMillis
     val isPast = slot.stopMillis <= now
     val isFuture = slot.startMillis > now
-    val genreColor = genre.cellColor()
+    val genreColor = if (muted) null else genre.cellColor()
     Box(
         Modifier.width(widthFor(slot.startMillis, slot.stopMillis))
             .fillMaxHeight()
@@ -908,13 +1064,14 @@ private fun ProgramBlock(
             .background(
                 when {
                     focused -> Color.White
+                    muted -> SurfaceColor.copy(alpha = 0.45f)
                     genreColor != null -> genreColor
                     isAiring -> SurfaceLight
                     else -> SurfaceColor
                 }
             )
             .then(
-                if (isAiring && !focused) Modifier.border(1.dp, JellyfinBlue.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                if (isAiring && !focused && !muted) Modifier.border(1.dp, JellyfinBlue.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
                 else Modifier
             )
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -926,6 +1083,7 @@ private fun ProgramBlock(
                 color =
                     when {
                         focused -> Color.Black
+                        muted -> TextSecondary.copy(alpha = 0.55f)
                         isPast && genreColor != null -> genre.cellSecondaryColor()
                         genreColor != null -> genre.cellTitleColor()
                         isPast -> TextSecondary
@@ -943,6 +1101,7 @@ private fun ProgramBlock(
                 "${formatClock(slot.startMillis)} – ${formatClock(slot.stopMillis)}$flagSuffix",
                 color = when {
                     focused -> Color(0xB3000000)
+                    muted -> TextSecondary.copy(alpha = 0.45f)
                     genreColor != null -> genre.cellSecondaryColor()
                     else -> TextSecondary
                 },

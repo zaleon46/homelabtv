@@ -26,6 +26,7 @@ import dev.homelabtv.data.channelMajor
 import dev.homelabtv.data.channelMinor
 import dev.homelabtv.data.normalizeChannelNumber
 import dev.homelabtv.data.preferredLineup
+import dev.homelabtv.ui.guide.GuideCategoryScope
 import dev.homelabtv.ui.guide.GuideDensity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +65,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     var guideDensity by mutableStateOf(GuideDensity.fromPreference(prefs.getString("guide_density", null)))
         private set
+
+    var guideCategoryScope by mutableStateOf(
+        GuideCategoryScope.fromPreference(prefs.getString("guide_category_scope", null)),
+    )
+        private set
+
+    fun updateGuideCategoryScope(scope: GuideCategoryScope) {
+        if (guideCategoryScope == scope) return
+        guideCategoryScope = scope
+        prefs.edit().putString("guide_category_scope", scope.name).apply()
+    }
 
     fun cycleGuideDensity() {
         guideDensity = guideDensity.next()
