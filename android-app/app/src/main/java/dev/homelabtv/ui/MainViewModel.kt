@@ -112,9 +112,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun isMajorEntryComplete(prefix: String): Boolean =
         majorEntryComplete(prefix, physicalChannels.map { it.displayNumber }, numberEntryMode, quickThreshold)
 
-    fun isMinorEntryComplete(entry: String): Boolean =
-        minorEntryComplete(entry, physicalChannels.map { it.displayNumber }, numberEntryMode)
-
     val fallbackInputId: String? by lazy { channelRepository.defaultTunerInputId() }
 
     val currentChannel: PhysicalChannel?
@@ -287,6 +284,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun majorOf(channel: PhysicalChannel): Int = channelMajor(channel.displayNumber)
 
     private fun minorOf(channel: PhysicalChannel): Int = channelMinor(channel.displayNumber)
+
+    /** Tune to the exact scanned row chosen in the live channel picker. */
+    fun tuneToPhysicalChannel(channel: PhysicalChannel): Boolean {
+        val index = indexOfChannelId(channel.id, channel.displayNumber) ?: return false
+        selectChannel(index)
+        return true
+    }
 
     /** Tune to the physical channel a guide row is mapped to. False if no tuner match. */
     fun tuneTo(guide: ChannelGuide): Boolean {

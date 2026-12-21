@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,9 +58,15 @@ import dev.homelabtv.ui.MainViewModel
 import dev.homelabtv.ui.NumberEntryMode
 import dev.homelabtv.ui.appendChannelDigit
 import dev.homelabtv.ui.appendChannelSeparator
+import dev.homelabtv.ui.channelPickerAutomaticIndex
+import dev.homelabtv.ui.channelPickerInitialIndex
+import dev.homelabtv.ui.channelPickerMatches
+import dev.homelabtv.ui.channelPickerSearchEntry
+import dev.homelabtv.ui.channelPickerStep
 import dev.homelabtv.ui.majorEntryComplete
 import dev.homelabtv.ui.guide.GuideScreen
 import dev.homelabtv.ui.menu.MenuOverlay
+import dev.homelabtv.ui.player.ChannelPickerOverlay
 import dev.homelabtv.ui.player.DetailsBanner
 import dev.homelabtv.ui.player.NumberEntryOverlay
 import dev.homelabtv.ui.player.PlayerSurface
@@ -135,10 +142,19 @@ private val HANDLED_KEYS =
         KeyEvent.KEYCODE_CHANNEL_DOWN,
         KeyEvent.KEYCODE_DPAD_CENTER,
         KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_NUMPAD_ENTER,
         KeyEvent.KEYCODE_GUIDE,
         KeyEvent.KEYCODE_INFO,
         KeyEvent.KEYCODE_LAST_CHANNEL,
         KeyEvent.KEYCODE_DPAD_LEFT,
+    )
+
+private val CHANNEL_PICKER_NAVIGATION_KEYS =
+    setOf(
+        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DEL,
     )
 
 private fun digitFor(keyCode: Int): Int? =
@@ -200,13 +216,6 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
         }
     }
 
-    // Re-read the channel list whenever the app returns to the foreground, so a
-    // channel rescan done in the TV's setup screens is picked up automatically
-    LifecycleResumeEffect(Unit) {
-        viewModel.reloadChannels()
-        onPauseOrDispose { playerState.leaveInteractiveControls() }
-    }
-
     // INFO banners: press 1 -> bottom zapper bar, quick press 2 -> detailed top
     // banner with track options, press 3 (or a slow press 2) -> everything away.
     var zapCounter by remember { mutableIntStateOf(0) }
@@ -263,34 +272,101 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
         }
     }
 
-    // Direct channel entry from the remote's number keys. When a prefix (major
-    // or minor) is unambiguous for the current mode it completes instantly;
-    // otherwise a 2s pause commits whatever was typed. The decimal part maxes
-    // out at two digits (hundredths).
+    // Small bottom-left feedback toast (reminders set/removed, captions on/off)
+    var toast by remember { mutableStateOf<String?>(null) }
+
+    // Live number entry is a searchable list of physical channels. Keep the
+    // explicit tuner row so identical ATSC 1.0/3.0 numbers remain selectable.
     var numberEntry by remember { mutableStateOf("") }
-    val commitEntry: () -> Unit = {
-        val target = numberEntry.trimEnd('.')
+    var pickerExplicitSeparator by remember { mutableStateOf(false) }
+    var pickerSelectedId by remember { mutableStateOf<Long?>(null) }
+    var pickerCapturedKey by remember { mutableStateOf<Int?>(null) }
+    val pickerNumbers by remember(viewModel) {
+        derivedStateOf { viewModel.physicalChannels.map { it.displayNumber } }
+    }
+    val pickerSearchEntry by remember {
+        derivedStateOf { channelPickerSearchEntry(numberEntry, pickerExplicitSeparator) }
+    }
+    val pickerMatchIndices by remember(viewModel) {
+        derivedStateOf { channelPickerMatches(pickerSearchEntry, pickerNumbers) }
+    }
+    val pickerMatches by remember(viewModel) {
+        derivedStateOf { pickerMatchIndices.mapNotNull { viewModel.physicalChannels.getOrNull(it) } }
+    }
+    val pickerSelectedIndex by remember(viewModel) {
+        derivedStateOf {
+            pickerMatches.indexOfFirst { it.id == pickerSelectedId }.takeIf { it >= 0 }
+                ?: channelPickerInitialIndex(numberEntry, pickerNumbers, pickerMatchIndices)
+        }
+    }
+    val cancelEntry: () -> Unit = {
         numberEntry = ""
-        if (target.isNotEmpty() && viewModel.tuneToNumber(target)) {
+        pickerExplicitSeparator = false
+        pickerSelectedId = null
+    }
+    val commitEntry: () -> Unit = {
+        val selected = pickerMatches.getOrNull(pickerSelectedIndex)
+        val typed = numberEntry.trimEnd('.')
+        cancelEntry()
+        if (selected != null && viewModel.tuneToPhysicalChannel(selected)) {
             zapperShowsClock = false
             zapCounter++
+        } else {
+            toast = "Channel $typed not found"
         }
     }
     val appendDigit: (Int) -> Unit = { digit ->
         numberEntry = appendChannelDigit(numberEntry, digit, viewModel::isMajorEntryComplete)
+        pickerSelectedId = null
+        zapperVisible = false
     }
-    LaunchedEffect(numberEntry, overlay, showDetails) {
-        if (overlay != Overlay.NONE || showDetails) {
-            numberEntry = ""
-            return@LaunchedEffect
+    val appendLiveSeparator: () -> Unit = {
+        if (numberEntry.isNotEmpty()) {
+            numberEntry = appendChannelSeparator(numberEntry)
+            pickerExplicitSeparator = true
+            pickerSelectedId = null
         }
-        if (numberEntry.isEmpty()) return@LaunchedEffect
-        if (!viewModel.isMinorEntryComplete(numberEntry)) delay(2000)
-        commitEntry()
+    }
+    val automaticIndex by remember(viewModel) {
+        derivedStateOf { channelPickerAutomaticIndex(numberEntry, pickerNumbers, pickerMatchIndices) }
     }
 
-    // Small bottom-left feedback toast (reminders set/removed, captions on/off)
-    var toast by remember { mutableStateOf<String?>(null) }
+    // A major/prefix search waits for OK indefinitely. Only a unique exact
+    // subchannel may auto-tune, after a pause, and never while browsing.
+    LaunchedEffect(
+        numberEntry, pickerSelectedId, pickerCapturedKey, automaticIndex,
+        overlay, showDetails, viewModel.dueReminder, playerState.interactiveControlsActive,
+        playerState.playbackAllowed,
+    ) {
+        if (overlay != Overlay.NONE || showDetails || viewModel.dueReminder != null ||
+            playerState.interactiveControlsActive || !playerState.playbackAllowed
+        ) {
+            cancelEntry()
+            return@LaunchedEffect
+        }
+        if (numberEntry.isEmpty() || automaticIndex == null ||
+            pickerSelectedId != null || pickerCapturedKey != null
+        ) return@LaunchedEffect
+        val expectedEntry = numberEntry
+        delay(2000)
+        // Check the current states again in case a key arrived as the timer expired.
+        if (numberEntry == expectedEntry && pickerSelectedId == null && pickerCapturedKey == null &&
+            automaticIndex != null && overlay == Overlay.NONE && !showDetails &&
+            viewModel.dueReminder == null && !playerState.interactiveControlsActive && playerState.playbackAllowed
+        ) commitEntry()
+    }
+
+    // A channel rescan may replace tuner rows. Do not carry an open picker
+    // or a captured key through the activity's background/foreground transition.
+    LifecycleResumeEffect(Unit) {
+        viewModel.reloadChannels()
+        onPauseOrDispose {
+            cancelEntry()
+            pickerCapturedKey = null
+            playerState.leaveInteractiveControls()
+        }
+    }
+
     // Guide number entry is deliberately separate from live tuning. The
     // preview still plays the original channel while the guide moves focus.
     val guideChannels = remember(overlay, viewModel.physicalChannels, guideState.channels) {
@@ -351,7 +427,7 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
     LaunchedEffect(playerState.localMenuRequested) {
         if (playerState.localMenuRequested) {
             playerState.consumeLocalMenuRequest()
-            if (overlay == Overlay.NONE && !showDetails && viewModel.dueReminder == null) {
+            if (overlay == Overlay.NONE && !showDetails && viewModel.dueReminder == null && numberEntry.isEmpty()) {
                 overlay = Overlay.MENU
             }
         }
@@ -390,6 +466,52 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                     // A later navigation action supersedes an outstanding Back.
                     playerState.cancelPendingBack()
                 }
+                val pickerKey = nativeEvent.keyCode
+                val pickerOpen = overlay == Overlay.NONE && !showDetails &&
+                    numberEntry.isNotEmpty() && viewModel.dueReminder == null &&
+                    !playerState.interactiveControlsActive
+                val pickerDigit = digitFor(pickerKey)
+                val pickerSeparator = isChannelSeparator(pickerKey)
+                val pickerNavigation = pickerKey in CHANNEL_PICKER_NAVIGATION_KEYS
+                if ((pickerOpen && (pickerDigit != null || pickerSeparator || pickerNavigation)) ||
+                    pickerCapturedKey == pickerKey
+                ) {
+                    if (event.type == KeyEventType.KeyDown) {
+                        pickerCapturedKey = pickerKey
+                        if (pickerOpen && (pickerKey == KeyEvent.KEYCODE_DPAD_UP ||
+                                pickerKey == KeyEvent.KEYCODE_DPAD_DOWN)
+                        ) {
+                            val delta = if (pickerKey == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+                            val next = channelPickerStep(pickerMatches.size, pickerSelectedIndex, delta)
+                            pickerSelectedId = pickerMatches.getOrNull(next)?.id
+                        }
+                    } else if (event.type == KeyEventType.KeyUp) {
+                        pickerCapturedKey = null
+                        if (pickerOpen && !nativeEvent.isCanceled) {
+                            when {
+                                pickerDigit != null -> appendDigit(pickerDigit)
+                                pickerSeparator -> appendLiveSeparator()
+                                pickerKey == KeyEvent.KEYCODE_BACK -> cancelEntry()
+                                pickerKey == KeyEvent.KEYCODE_DPAD_LEFT || pickerKey == KeyEvent.KEYCODE_DEL -> {
+                                    numberEntry = pickerSearchEntry.dropLast(1)
+                                    if ('.' !in numberEntry) pickerExplicitSeparator = false
+                                    pickerSelectedId = null
+                                }
+                                pickerKey == KeyEvent.KEYCODE_DPAD_CENTER ||
+                                    pickerKey == KeyEvent.KEYCODE_ENTER ||
+                                    pickerKey == KeyEvent.KEYCODE_NUMPAD_ENTER -> commitEntry()
+                                // Up/Down already moved on key-down, including repeats.
+                                // Right is swallowed; it must not open NextGen over the picker.
+                                else -> Unit
+                            }
+                        }
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                // Dedicated TV commands dismiss the picker and retain their
+                // normal behavior. Never interrupt a number search on volume keys.
+                if (pickerOpen && pickerKey in HANDLED_KEYS) cancelEntry()
+
                 if (playerState.interactiveControlsActive && overlay == Overlay.NONE && !showDetails) {
                     val key = nativeEvent.keyCode
                     if (isInteractiveNavigationKey(key)) {
@@ -519,7 +641,7 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                 if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
                     playerState.enterInteractiveControls(event.nativeKeyEvent)
                     if (event.type == KeyEventType.KeyUp && playerState.interactiveControlsActive) {
-                        numberEntry = ""
+                        cancelEntry()
                         zapperVisible = false
                     }
                     return@onKeyEvent true
@@ -534,29 +656,24 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                 // Swallow KeyDown as well as KeyUp, so the system's own guide or
                 // channel UIs never react to keys this app owns (e.g. Sony's guide
                 // popping up over ours on KEYCODE_GUIDE)
-                if (event.type != KeyEventType.KeyUp) return@onKeyEvent true
+                if (event.type != KeyEventType.KeyUp || event.nativeKeyEvent.isCanceled) return@onKeyEvent true
                 when {
                     digit != null -> appendDigit(digit)
-                    separator -> {
-                        if (!event.nativeKeyEvent.isCanceled) {
-                            numberEntry = appendChannelSeparator(numberEntry)
-                            Log.d("HomelabKeys", "Channel separator: $keyCode")
-                        }
-                    }
+                    separator -> appendLiveSeparator()
                     keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_CHANNEL_UP -> {
-                        numberEntry = ""
+                        cancelEntry()
                         viewModel.zap(1)
                         zapperShowsClock = false
                         zapCounter++
                     }
                     keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                        numberEntry = ""
+                        cancelEntry()
                         viewModel.zap(-1)
                         zapperShowsClock = false
                         zapCounter++
                     }
                     keyCode == KeyEvent.KEYCODE_LAST_CHANNEL -> {
-                        numberEntry = ""
+                        cancelEntry()
                         if (viewModel.jumpBack()) {
                             zapperShowsClock = false
                             zapCounter++
@@ -569,7 +686,8 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                             zapCounter++
                         }
                     }
-                    keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER -> {
+                    keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER ||
+                        keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                         // Long-press OK opens the detailed banner — the remote's ⓘ key
                         // always summons Sony's own system InfoBar on top of everything
                         // (firmware-level, unsuppressible), so OK covers all its jobs.
@@ -581,7 +699,6 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                                 zapperShowsClock = false
                                 zapCounter++
                             }
-                            numberEntry.isNotEmpty() -> commitEntry()
                             isLongPress -> {
                                 zapperVisible = false
                                 showDetails = true
@@ -590,7 +707,7 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                         }
                     }
                     keyCode == KeyEvent.KEYCODE_GUIDE -> {
-                        numberEntry = ""
+                        cancelEntry()
                         overlay = Overlay.GUIDE
                     }
                     keyCode == KeyEvent.KEYCODE_INFO -> onInfoPressed()
@@ -616,7 +733,7 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
         )
 
         ZapperOverlay(
-            visible = zapperVisible && overlay == Overlay.NONE && !showDetails,
+            visible = zapperVisible && overlay == Overlay.NONE && !showDetails && numberEntry.isEmpty(),
             channel = currentChannel,
             guide = currentGuide,
             showClock = zapperShowsClock,
@@ -786,13 +903,18 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                 CircularProgressIndicator(color = JellyfinBlue)
             }
         }
-        NumberEntryOverlay(
-            entry = when (overlay) {
-                Overlay.GUIDE -> guideNumberEntry
-                Overlay.NONE -> numberEntry
-                else -> ""
-            },
-            modifier = Modifier.align(Alignment.TopEnd),
-        )
+        if (overlay == Overlay.GUIDE) {
+            NumberEntryOverlay(
+                entry = guideNumberEntry,
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
+        } else if (overlay == Overlay.NONE && !showDetails && viewModel.dueReminder == null) {
+            ChannelPickerOverlay(
+                entry = pickerSearchEntry,
+                matches = pickerMatches,
+                selectedIndex = pickerSelectedIndex,
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
+        }
     }
 }
