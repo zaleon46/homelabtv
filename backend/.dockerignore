@@ -1,0 +1,18 @@
+# Runtime data and secrets must not become Docker image layers.
+.env
+.env.*
+data/
+static/logos/
+static/imgcache/
+__pycache__/
+**/__pycache__/
+*.db
+*.xml
+*.xml.gz
+*.key
+*.pem
+*.jks
+*.p12
+*.pfx
+*.keystore
+.git/

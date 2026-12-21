@@ -90,10 +90,60 @@ The release package `dev.homelabtv.enhanced` is separate from upstream HomelabTV
 ```bash
 cd backend
 # put your XMLTV files in ./data (or edit docker-compose.yml to mount your existing directory)
-TMDB_API_KEY=yourkey docker compose up -d
+# For a new installation only; do not overwrite an existing .env.
+cp -n .env.example .env
+chmod 600 .env
+# Set HOMELABTV_ADMIN_PASSWORD and optional TMDB_API_KEY in .env.
+docker compose up -d --build
 ```
 
-Open `http://<server>:30060` and map each XMLTV channel to its physical channel number (e.g. `7.1`). You can also upload channel logos and delete/override mappings there.
+Open `http://<server>:30060` on your trusted management network and sign in as
+`admin` with your configured password. Map each XMLTV channel to its physical
+channel number (e.g. `7.1`). You can also upload channel logos and delete/override
+mappings there.
+
+#### Backend security and migration
+
+- Generate a unique random ASCII password of at least 16 characters (for example
+  using a password manager). Never commit the real `.env` file. If the password
+  is absent or too short, management is disabled; existing TV guide access works.
+- After changing the environment, recreate the backend container. Existing XMLTV
+  files, channel mappings and uploaded logos are retained. The installed TV app
+  does not need the management password or an APK update.
+- The guide and artwork endpoints are intentionally unauthenticated for existing
+  clients. Keep port 30060 on a trusted LAN and restrict it with firewall rules.
+  Do not publish it directly on the internet. HTTP Basic credentials are not
+  encrypted over HTTP; use an HTTPS reverse proxy for administration over any
+  untrusted network.
+- The administration page uses bundled JavaScript and CSS. Administration APIs
+  require credentials; writes also require the `X-HomelabTV-Admin: 1` header.
+  The browser UI sets it automatically. For existing mapping scripts, for example:
+
+  ```bash
+  curl -u admin -H 'X-HomelabTV-Admin: 1' \
+    -H 'Content-Type: application/json' \
+    -d '{"physical_channel":"7.1","xmltv_id":"example-channel"}' \
+    http://localhost:30060/api/mappings
+  ```
+
+  Curl prompts for the password rather than including it in command history.
+  Read-only management calls also require authentication.
+- Remote artwork is restricted to exact approved HTTPS hostnames, public IP
+  destinations, no redirects, verified image formats and bounded downloads/cache.
+  Defaults are `image.tmdb.org` and `cdn2.titantv.com`. If a different XMLTV
+  provider uses another legitimate image hostname, add that exact hostname to
+  `HOMELABTV_IMAGE_HOSTS` in `.env` and recreate the container. Unknown hosts
+  and HTTP-only logo sources intentionally produce no artwork. The new artwork
+  cache is separate from the old cache; existing logos may briefly reload.
+- New uploads are limited to 5 MiB and normalized to PNG; XMLTV files are limited
+  to 128 MiB each and parsed with entity expansion disabled.
+- This is LAN-oriented hardening, not a guarantee of complete security. Keep the
+  operating system, container runtime and dependencies updated, and use network
+  isolation. The TV's ADB service is separate from the guide; turn off network
+  debugging when it is no longer needed.
+
+Run backend regression tests from the backend directory after installing
+requirements: `python -m unittest discover -s tests -v`.
 
 Example zap2xml companion container (6-hour refresh, 3 days of data):
 

@@ -14,6 +14,8 @@ services:
       - TZ=America/New_York
       - HOMELAB_DATA_DIR=/data
       - TMDB_API_KEY=${TMDB_API_KEY:-}
+      - HOMELABTV_ADMIN_PASSWORD=${HOMELABTV_ADMIN_PASSWORD:-}
+      - HOMELABTV_IMAGE_HOSTS=${HOMELABTV_IMAGE_HOSTS:-}
     # Installing from requirements.txt at startup means new dependencies arrive
     # with code updates through the volume mount - no image rebuild needed
     command: sh -c "pip install --no-cache-dir -r requirements.txt && uvicorn main:app --host 0.0.0.0 --port 30060 --reload"

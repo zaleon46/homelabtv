@@ -1,6 +1,5 @@
 import httpx
 from config import TMDB_API_KEY
-import urllib.parse
 from database import get_cached_tmdb, set_cached_tmdb
 
 TMDB_BASE_URL = "https://api.themoviedb.org/3"
@@ -13,12 +12,14 @@ async def search_tmdb(query: str):
         return None
 
     # First, try searching for a TV show (since this is Live TV, it's mostly shows)
-    encoded_query = urllib.parse.quote(query)
-    search_url = f"{TMDB_BASE_URL}/search/tv?api_key={TMDB_API_KEY}&query={encoded_query}&page=1"
+    search_url = f"{TMDB_BASE_URL}/search/tv"
     
     try:
         async with httpx.AsyncClient() as client:
-            response = await client.get(search_url)
+            response = await client.get(
+                search_url,
+                params={"api_key": TMDB_API_KEY, "query": query, "page": 1},
+            )
             if response.status_code == 200:
                 data = response.json()
                 if data.get("results") and len(data["results"]) > 0:
@@ -30,8 +31,9 @@ async def search_tmdb(query: str):
                         "poster_url": f"{IMAGE_BASE_URL}{best_match['poster_path']}" if best_match.get("poster_path") else None,
                         "backdrop_url": f"{BACKDROP_BASE_URL}{best_match['backdrop_path']}" if best_match.get("backdrop_path") else None
                     }
-    except Exception as e:
-        print(f"TMDB Search Error for '{query}': {e}")
+    except (httpx.HTTPError, ValueError):
+        # Do not print exception URLs that could contain the API key.
+        print("TMDB search failed")
 
     return None
 
