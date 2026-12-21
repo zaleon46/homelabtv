@@ -42,6 +42,18 @@ class XmltvProgramMetadataTest(unittest.TestCase):
             self.assertIsNone(program["video_quality"])
             self.assertIsNone(program["audio_format"])
 
+    def test_airing_status_flows_through_xmltv_parser(self):
+        programs = self.parse([
+            '<category>Sports</category><previously-shown/>',
+            '<category>News</category><new/>',
+            '<category>Series</category><new/>',
+            '<category>Series</category><previously-shown/>',
+            '<category>Sports</category><live/>',
+            '<episode-num system="xmltv_ns">25.1219.</episode-num>',
+        ])
+        self.assertEqual([program["flag"] for program in programs],
+                         [None, "News", "New", "Rerun", "Live", None])
+
     def test_explicit_unrated_and_bounded_values(self):
         program, = self.parse([
             '<rating><value>NR</value></rating>'
