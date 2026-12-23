@@ -32,6 +32,7 @@ IMAGE_TYPES = {
     "WEBP": "image/webp",
     "GIF": "image/gif",
 }
+ALLOWED_IMAGE_FORMATS = tuple(IMAGE_TYPES)
 MEDIA_EXTENSIONS = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
@@ -105,11 +106,11 @@ async def resolve_public_address(host: str) -> str:
 
 
 def inspect_image(data: bytes) -> str:
-    """Check supported format and dimensions before a full image is decoded."""
+    """Restrict decoder selection and check dimensions before full decoding."""
     if not data or len(data) > MAX_IMAGE_BYTES:
         raise ArtworkError("Artwork is empty or too large", 413)
     try:
-        with Image.open(io.BytesIO(data)) as image:
+        with Image.open(io.BytesIO(data), formats=ALLOWED_IMAGE_FORMATS) as image:
             media_type = IMAGE_TYPES.get(image.format or "")
             if media_type is None:
                 raise ArtworkError("Unsupported image format", 415)
@@ -125,7 +126,7 @@ def normalize_logo(data: bytes) -> bytes:
     """Re-encode the first frame as a PNG, stripping embedded metadata."""
     inspect_image(data)
     try:
-        with Image.open(io.BytesIO(data)) as image:
+        with Image.open(io.BytesIO(data), formats=ALLOWED_IMAGE_FORMATS) as image:
             image.thumbnail((1024, 1024))
             # Paste into a fresh image so Pillow does not preserve input info.
             clean = Image.new("RGBA", image.size)

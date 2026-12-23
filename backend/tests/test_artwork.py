@@ -60,6 +60,28 @@ class ArtworkURLTest(unittest.TestCase):
             artwork.inspect_image(b"<svg/>")
 
 
+    def test_only_supported_decoders_are_invoked(self):
+        expected = ("JPEG", "PNG", "WEBP", "GIF")
+        for fmt in expected:
+            with self.subTest(format=fmt):
+                output = io.BytesIO()
+                Image.new("RGB", (4, 4), "blue").save(output, format=fmt)
+                data = output.getvalue()
+                with patch.object(Image, "open", wraps=Image.open) as opened:
+                    self.assertEqual(artwork.inspect_image(data), artwork.IMAGE_TYPES[fmt])
+                    normalized = artwork.normalize_logo(data)
+                    self.assertEqual(opened.call_count, 3)
+                    for call in opened.call_args_list:
+                        self.assertEqual(call.kwargs["formats"], expected)
+                self.assertEqual(artwork.inspect_image(normalized), "image/png")
+
+        output = io.BytesIO()
+        Image.new("RGB", (4, 4), "blue").save(output, format="TIFF")
+        with self.assertRaises(artwork.ArtworkError) as rejected:
+            artwork.inspect_image(output.getvalue())
+        self.assertEqual(rejected.exception.status_code, 415)
+
+
 class ArtworkDownloadTest(unittest.IsolatedAsyncioTestCase):
     async def test_dns_rejects_mixed_answers(self):
         records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))

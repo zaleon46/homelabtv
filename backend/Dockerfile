@@ -4,7 +4,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Patch installer/build tools before installing application dependencies.
+RUN python -m pip install --no-cache-dir --upgrade \
+        pip==26.3.1 setuptools==84.1.0 wheel==0.46.3 packaging==26.4 \
+    && python -m pip install --no-cache-dir -r requirements.txt \
+    && python -m pip check
 
 # Copy application code and UI assets explicitly. Runtime data and local
 # configuration must remain outside the image.

@@ -42,5 +42,8 @@ different Compose directory must preserve their actual data/logo mount paths,
 environment file, timezone, and image rollback. Test the restrictions with
 a copied database, XMLTV and logos on a different loopback port first.
 Do not remove the production container or alter ownership on its files during
-testing. Dependency version and vulnerability auditing remains a separate
-release check; requirements have not been silently upgraded here.
+testing. The application dependencies are pinned to the audited production inventory;
+the container build updates pip and setuptools separately. Review and rescan
+these pins before future releases, and scan the base image's OS packages too.
+Version pins improve repeatability but are not artifact hashes and do not pin
+the mutable base image tag. Do not upgrade packages inside a running container.
