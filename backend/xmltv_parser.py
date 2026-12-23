@@ -1,45 +1,95 @@
 from defusedxml import ElementTree as ET
+from defusedxml.common import DefusedXmlException
 import os
+import stat
 from airing_status import parse_flag
 
 MAX_XMLTV_BYTES = 128 * 1024 * 1024
+MAX_XMLTV_DEPTH = 32
+MAX_XMLTV_CHANNELS = 10_000
+MAX_XMLTV_PROGRAMS = 100_000
 
 
-def _read_xmltv(file_path):
-    # Bound input before parsing and disallow entity expansion/external entities.
-    with open(file_path, "rb") as source:
-        data = source.read(MAX_XMLTV_BYTES + 1)
-    if len(data) > MAX_XMLTV_BYTES:
-        raise ValueError("XMLTV source exceeds the size limit")
-    return ET.fromstring(data)
+class XmltvLimitError(ValueError):
+    pass
+
+
+class BoundedXmlReader:
+    """Cap bytes actually read, including a file that grows during parsing."""
+    def __init__(self, source):
+        self.source = source
+        self.remaining = MAX_XMLTV_BYTES
+
+    def read(self, size):
+        data = self.source.read(min(size, self.remaining + 1))
+        self.remaining -= len(data)
+        if self.remaining < 0:
+            raise XmltvLimitError("XMLTV source exceeds the size limit")
+        return data
+
+
+def _channel_data(node, file_path):
+    channel_id = node.get("id")
+    return {
+        "id": channel_id,
+        "name": node.findtext("display-name") or channel_id,
+        "icon": node.find("icon").get("src") if node.find("icon") is not None else "",
+        "source_file": os.path.basename(file_path),
+    }
+
+
+def read_xmltv(file_path, *, channels=True, programs=True, mapped_ids=None):
+    """Parse channel definitions and listings in one streaming pass.
+
+    Retain only the requested records; remove completed top-level elements
+    from the root so the XML tree itself never accumulates an entire feed.
+    Return nothing on a failed parse (callers handle the exception).
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(file_path, flags), "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_XMLTV_BYTES:
+            raise XmltvLimitError("XMLTV source is not a bounded regular file")
+        channel_rows, program_rows = [], []
+        channel_count = program_count = depth = 0
+        root = None
+        for event, node in ET.iterparse(BoundedXmlReader(source), events=("start", "end")):
+            if event == "start":
+                depth += 1
+                if depth > MAX_XMLTV_DEPTH:
+                    raise XmltvLimitError("XMLTV nesting exceeds the limit")
+                if depth == 1:
+                    if node.tag != "tv":
+                        raise ValueError("Not an XMLTV document")
+                    root = node
+                continue
+            if depth == 2:
+                if node.tag == "channel":
+                    channel_count += 1
+                    if channel_count > MAX_XMLTV_CHANNELS:
+                        raise XmltvLimitError("Too many XMLTV channels")
+                    if channels and (mapped_ids is None or node.get("id") in mapped_ids):
+                        channel_rows.append(_channel_data(node, file_path))
+                elif node.tag == "programme":
+                    program_count += 1
+                    if program_count > MAX_XMLTV_PROGRAMS:
+                        raise XmltvLimitError("Too many XMLTV programmes")
+                    if programs and (mapped_ids is None or node.get("channel") in mapped_ids):
+                        program_rows.append(_program_data(node))
+                root.remove(node)
+                node.clear()
+            depth -= 1
+        return channel_rows, program_rows
+
 
 def parse_xmltv(file_path):
-    """Parses an XMLTV file and extracts the channel definitions."""
-    if not os.path.exists(file_path):
-        return []
-    
-    channels = []
+    """Compatibility helper for administration and existing callers."""
     try:
-        root = _read_xmltv(file_path)
-        
-        for channel in root.findall('channel'):
-            channel_id = channel.get('id')
-            display_name = channel.find('display-name')
-            name = display_name.text if display_name is not None else channel_id
-            
-            icon = channel.find('icon')
-            icon_url = icon.get('src') if icon is not None else ""
-            
-            channels.append({
-                "id": channel_id,
-                "name": name,
-                "icon": icon_url,
-                "source_file": os.path.basename(file_path)
-            })
-    except Exception as e:
-        print(f"Error parsing {file_path}: {e}")
-        
-    return channels
+        return read_xmltv(file_path, programs=False)[0]
+    except (OSError, ValueError, ET.ParseError, DefusedXmlException) as error:
+        print(f"Unable to parse XMLTV channels: {type(error).__name__}")
+        return []
+
 
 def parse_episode(prog):
     """Extracts a human-readable season/episode string ("S2 E6") from the
@@ -118,44 +168,26 @@ def parse_program_metadata(prog):
     }
 
 
+def _program_data(prog):
+    sub_node = prog.find("sub-title")
+    return {
+        "channel_id": prog.get("channel"),
+        "start": prog.get("start"),
+        "stop": prog.get("stop"),
+        "title": prog.findtext("title") or "Unknown Program",
+        "description": prog.findtext("desc") or "",
+        "episode": parse_episode(prog),
+        "episode_title": sub_node.text.strip() if sub_node is not None and sub_node.text else None,
+        "flag": parse_flag(prog),
+        "categories": parse_categories(prog),
+        **parse_program_metadata(prog),
+    }
+
+
 def parse_xmltv_programs(file_path):
-    """Parses an XMLTV file and extracts the programme schedules."""
-    if not os.path.exists(file_path):
-        return []
-
-    programs = []
+    """Compatibility helper; malformed sources never return partial results."""
     try:
-        root = _read_xmltv(file_path)
-
-        for prog in root.findall('programme'):
-            channel_id = prog.get('channel')
-            start = prog.get('start')
-            stop = prog.get('stop')
-
-            title_node = prog.find('title')
-            title = title_node.text if title_node is not None else "Unknown Program"
-
-            desc_node = prog.find('desc')
-            desc = desc_node.text if desc_node is not None else ""
-
-            # Episode name, e.g. <sub-title>The One With the Embassy Club</sub-title>
-            sub_node = prog.find('sub-title')
-            episode_title = sub_node.text.strip() if sub_node is not None and sub_node.text else None
-
-            programs.append({
-                "channel_id": channel_id,
-                "start": start,
-                "stop": stop,
-                "title": title,
-                "description": desc,
-                "episode": parse_episode(prog),
-                "episode_title": episode_title,
-                "flag": parse_flag(prog),
-                "categories": parse_categories(prog),
-                **parse_program_metadata(prog)
-            })
-    except Exception as e:
-        print(f"Error parsing programmes from {file_path}: {e}")
-
-    return programs
-
+        return read_xmltv(file_path, channels=False)[1]
+    except (OSError, ValueError, ET.ParseError, DefusedXmlException) as error:
+        print(f"Unable to parse XMLTV programmes: {type(error).__name__}")
+        return []

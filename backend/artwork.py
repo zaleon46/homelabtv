@@ -24,6 +24,7 @@ from config import DATA_DIR, IMAGE_HOSTS
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 12_000_000
 MAX_CACHE_BYTES = 128 * 1024 * 1024
+MAX_ARTWORK_REQUESTS = 16
 MAX_URL_LENGTH = 2048
 IMAGE_TYPES = {
     "JPEG": "image/jpeg",
@@ -200,6 +201,8 @@ class ArtworkCache:
         self.directory = directory
         self._downloads = asyncio.Semaphore(4)
         self._cache_lock = asyncio.Lock()
+        self._pending = 0
+        self._keys = {}
 
     def _read(self, key: str) -> tuple[bytes, str] | None:
         for media_type, extension in MEDIA_EXTENSIONS.items():
@@ -231,15 +234,29 @@ class ArtworkCache:
     async def get(self, value: str) -> tuple[bytes, str]:
         url = validate_url(value)
         key = hashlib.sha256(str(url).encode()).hexdigest()
-        async with self._downloads:
-            async with self._cache_lock:
-                cached = await asyncio.to_thread(self._read, key)
-            if cached is not None:
-                return cached
-            data, media_type = await fetch_image(url)
-            async with self._cache_lock:
-                await asyncio.to_thread(self._store, key, data, media_type)
-            return data, media_type
+        if self._pending >= MAX_ARTWORK_REQUESTS:
+            raise ArtworkError("Artwork service is busy", 503)
+        self._pending += 1
+        # A wave of requests for one uncached logo performs one download.
+        lock, count = self._keys.get(key, (asyncio.Lock(), 0))
+        self._keys[key] = (lock, count + 1)
+        try:
+            async with lock, self._downloads:
+                async with self._cache_lock:
+                    cached = await asyncio.to_thread(self._read, key)
+                if cached is not None:
+                    return cached
+                data, media_type = await fetch_image(url)
+                async with self._cache_lock:
+                    await asyncio.to_thread(self._store, key, data, media_type)
+                return data, media_type
+        finally:
+            self._pending -= 1
+            _, count = self._keys[key]
+            if count == 1:
+                del self._keys[key]
+            else:
+                self._keys[key] = (lock, count - 1)
 
 
 def local_image_url(value: str | None, base: str) -> str | None:

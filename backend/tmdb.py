@@ -15,7 +15,7 @@ async def search_tmdb(query: str):
     search_url = f"{TMDB_BASE_URL}/search/tv"
     
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=10.0) as client:
             response = await client.get(
                 search_url,
                 params={"api_key": TMDB_API_KEY, "query": query, "page": 1},

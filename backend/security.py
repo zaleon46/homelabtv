@@ -54,3 +54,44 @@ def require_admin_write(
     # logo uploads. Do not enable cross-origin access to the management API.
     if request.headers.get(ADMIN_WRITE_HEADER) != "1":
         raise HTTPException(403, f"Missing {ADMIN_WRITE_HEADER} header")
+
+
+class RequestBodyLimitMiddleware:
+    """Enforce both declared and actual bytes before JSON/multipart parsing."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH"}:
+            return await self.app(scope, receive, send)
+
+        from starlette.responses import JSONResponse
+
+        headers = scope.get("headers", [])
+        lengths = [value for name, value in headers if name == b"content-length"]
+        transfer = any(name == b"transfer-encoding" for name, _ in headers)
+        encoding = [value.lower() for name, value in headers if name == b"content-encoding"]
+        limit = MAX_UPLOAD_REQUEST_BYTES if scope["path"].startswith("/api/logo/") else MAX_ADMIN_JSON_BYTES
+        if transfer or len(lengths) != 1 or not lengths[0].isdigit():
+            response = JSONResponse({"detail": "A single Content-Length is required"}, status_code=411)
+            return await response(scope, receive, send)
+        if len(lengths[0]) > 10 or int(lengths[0]) > limit:
+            response = JSONResponse({"detail": "Request exceeds size limit"}, status_code=413)
+            return await response(scope, receive, send)
+        if encoding and encoding != [b"identity"]:
+            response = JSONResponse({"detail": "Unsupported request encoding"}, status_code=415)
+            return await response(scope, receive, send)
+
+        declared = int(lengths[0])
+        seen = 0
+
+        async def bounded_receive():
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > limit or seen > declared:
+                    raise HTTPException(413, "Request exceeds size limit")
+            return message
+
+        return await self.app(scope, bounded_receive, send)

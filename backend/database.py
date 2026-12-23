@@ -78,3 +78,24 @@ async def set_cached_tmdb(db, title: str, meta):
             int(time.time()),
         )
     )
+
+
+async def get_cached_tmdb_many(db, titles):
+    """Read valid cached titles in bounded SQLite IN batches."""
+    result = {}
+    cutoff = int(time.time()) - TMDB_CACHE_TTL_SECONDS
+    titles = list(titles)
+    for start in range(0, len(titles), 500):
+        batch = titles[start:start + 500]
+        placeholders = ",".join("?" for _ in batch)
+        cursor = await db.execute(
+            f"""SELECT title, tmdb_id, poster_url, backdrop_url, overview
+                FROM tmdb_cache WHERE fetched_at >= ? AND title IN ({placeholders})""",
+            (cutoff, *batch),
+        )
+        for title, tmdb_id, poster_url, backdrop_url, overview in await cursor.fetchall():
+            result[title] = {
+                "tmdb_id": tmdb_id, "poster_url": poster_url,
+                "backdrop_url": backdrop_url, "overview": overview,
+            } if tmdb_id is not None else None
+    return result

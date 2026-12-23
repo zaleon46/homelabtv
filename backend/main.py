@@ -7,7 +7,6 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request
 from starlette.datastructures import UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from artwork import (
@@ -17,16 +16,20 @@ from artwork import (
 from config import DATA_DIR
 from database import get_db_connection, init_db
 from security import (
-    MAX_ADMIN_JSON_BYTES, MAX_LOGO_BYTES, MAX_UPLOAD_REQUEST_BYTES,
-    require_admin, require_admin_write,
+    MAX_LOGO_BYTES,
+    require_admin, require_admin_write, RequestBodyLimitMiddleware,
 )
-from xmltv_parser import parse_xmltv, parse_xmltv_programs
-import tmdb
+from xmltv_parser import parse_xmltv, XmltvLimitError
+from defusedxml import ElementTree as ET
+from defusedxml.common import DefusedXmlException
+from guide_cache import GuideCache, GuideUnavailable, accepts_gzip
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
     await init_db()
+    application.state.guide_cache = GuideCache()
+    application.state.artwork_cache = ArtworkCache()
     yield
 
 
@@ -37,33 +40,28 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
-artwork_cache = ArtworkCache()
+app.add_middleware(RequestBodyLimitMiddleware)
 
 # Existing uploaded logos remain at their original location. Only the logo
 # directory and the two bundled UI assets are served, not the full /app tree.
 ROOT_DIR = Path(__file__).resolve().parent
 LOGO_DIR = ROOT_DIR / "static" / "logos"
 LOGO_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/static/logos", StaticFiles(directory=LOGO_DIR), name="logos")
+@app.get("/static/logos/{filename}")
+async def serve_logo(filename: str):
+    # Keep legacy image filenames, but never expose arbitrary files or links.
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+\.(?:png|jpe?g|webp|gif)", filename, re.IGNORECASE) or filename.startswith("."):
+        raise HTTPException(404, "Logo not found")
+    path = LOGO_DIR / filename
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_LOGO_BYTES:
+        raise HTTPException(404, "Logo not found")
+    return FileResponse(path)
+
 
 
 @app.middleware("http")
 async def apply_security_headers(request: Request, call_next):
-    if request.method in {"POST", "PUT", "PATCH"}:
-        length = request.headers.get("content-length")
-        limit = (
-            MAX_UPLOAD_REQUEST_BYTES
-            if request.url.path.startswith("/api/logo/")
-            else MAX_ADMIN_JSON_BYTES
-        )
-        if length is None or not length.isascii() or not length.isdecimal():
-            response = JSONResponse({"detail": "Content-Length is required"}, status_code=411)
-        elif len(length) > 10 or int(length) > limit:
-            response = JSONResponse({"detail": "Request exceeds size limit"}, status_code=413)
-        else:
-            response = await call_next(request)
-    else:
-        response = await call_next(request)
+    response = await call_next(request)
 
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -79,10 +77,10 @@ async def apply_security_headers(request: Request, call_next):
 
 
 @app.get("/img")
-async def image_proxy(u: str):
+async def image_proxy(u: str, request: Request):
     """Read-only, allowlisted HTTPS image cache for TV clients."""
     try:
-        data, media_type = await artwork_cache.get(u)
+        data, media_type = await request.app.state.artwork_cache.get(u)
     except ArtworkError as error:
         raise HTTPException(error.status_code, str(error)) from None
     return Response(data, media_type=media_type, headers={"Cache-Control": "public, max-age=3600"})
@@ -103,7 +101,7 @@ async def ui_home():
     """Serve the local-only Web UI for channel mapping."""
     return FileResponse(ROOT_DIR / "templates" / "index.html", media_type="text/html")
 
-def xmltv_files():
+def xmltv_files(*, strict=False):
     """Every .xml file in the data directory counts as an XMLTV source.
     Files that aren't valid XMLTV simply contribute no channels/programs."""
     try:
@@ -115,6 +113,8 @@ def xmltv_files():
             and not os.path.islink(os.path.join(DATA_DIR, name))
         )
     except OSError:
+        if strict:
+            raise
         return []
 
 @app.get("/api/xmltv/raw", dependencies=[Depends(require_admin)])
@@ -161,30 +161,34 @@ async def save_mapping(mapping: MappingRequest):
         except ArtworkError as error:
             raise HTTPException(error.status_code, str(error)) from None
     db = await get_db_connection()
-    await db.execute(
-        """
-        INSERT INTO channel_mappings
-            (physical_channel, xmltv_id, custom_name, custom_image, xml_source)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(physical_channel) DO UPDATE SET
-            xmltv_id = excluded.xmltv_id,
-            custom_name = excluded.custom_name,
-            custom_image = excluded.custom_image,
-            xml_source = excluded.xml_source
-        """,
-        (mapping.physical_channel, mapping.xmltv_id, mapping.custom_name, mapping.custom_image, mapping.xml_source)
-    )
-    await db.commit()
-    await db.close()
+    try:
+        await db.execute(
+            """
+            INSERT INTO channel_mappings
+                (physical_channel, xmltv_id, custom_name, custom_image, xml_source)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(physical_channel) DO UPDATE SET
+                xmltv_id = excluded.xmltv_id,
+                custom_name = excluded.custom_name,
+                custom_image = excluded.custom_image,
+                xml_source = excluded.xml_source
+            """,
+            (mapping.physical_channel, mapping.xmltv_id, mapping.custom_name, mapping.custom_image, mapping.xml_source)
+        )
+        await db.commit()
+    finally:
+        await db.close()
     return {"status": "success"}
 
 @app.get("/api/mappings", dependencies=[Depends(require_admin)])
 async def get_mappings():
     """Gets all current channel mappings and custom overrides."""
     db = await get_db_connection()
-    cursor = await db.execute("SELECT physical_channel, xmltv_id, custom_name, custom_image, xml_source, custom_logo FROM channel_mappings")
-    rows = await cursor.fetchall()
-    await db.close()
+    try:
+        cursor = await db.execute("SELECT physical_channel, xmltv_id, custom_name, custom_image, xml_source, custom_logo FROM channel_mappings")
+        rows = await cursor.fetchall()
+    finally:
+        await db.close()
     return [{
         "physical_channel": row[0],
         "xmltv_id": row[1],
@@ -198,10 +202,12 @@ async def get_mappings():
 async def delete_mapping(physical_channel: str):
     """Removes a physical-to-XMLTV channel mapping."""
     db = await get_db_connection()
-    cursor = await db.execute("DELETE FROM channel_mappings WHERE physical_channel = ?", (physical_channel,))
-    await db.commit()
-    deleted = cursor.rowcount
-    await db.close()
+    try:
+        cursor = await db.execute("DELETE FROM channel_mappings WHERE physical_channel = ?", (physical_channel,))
+        await db.commit()
+        deleted = cursor.rowcount
+    finally:
+        await db.close()
     if deleted == 0:
         raise HTTPException(status_code=404, detail=f"No mapping exists for physical channel '{physical_channel}'")
     return {"status": "success"}
@@ -247,86 +253,21 @@ async def upload_logo(physical_channel: str, request: Request):
 
 @app.get("/api/guide")
 async def get_enriched_guide(request: Request):
-    """The master endpoint for the Android TV app. Returns physical channels merged
-    with XMLTV schedule data, channel logos, and TMDB artwork (served from the
-    local tmdb_cache so repeat requests are fast and cheap)."""
+    """Preserve the guide schema; share a bounded snapshot between TV clients."""
     base = str(request.base_url).rstrip("/")
-    # 1. Get mappings with overrides
-    db = await get_db_connection()
+    if len(base) > 512:
+        raise HTTPException(400, "Invalid request origin")
     try:
-        cursor = await db.execute("SELECT physical_channel, xmltv_id, custom_name, custom_image, xml_source, custom_logo FROM channel_mappings")
-        mappings = {row[0]: {"xmltv_id": row[1], "custom_name": row[2], "custom_image": row[3], "xml_source": row[4], "custom_logo": row[5]} for row in await cursor.fetchall()}
-
-        # 2. Get all XMLTV channels (for names/logos) and programs from every XML source
-        xmltv_channels = {}
-        all_programs = []
-        for path in xmltv_files():
-            for ch in await asyncio.to_thread(parse_xmltv, path):
-                xmltv_channels[ch["id"]] = ch
-            all_programs.extend(await asyncio.to_thread(parse_xmltv_programs, path))
-
-        # Group programs by channel once instead of scanning the full list per channel
-        programs_by_channel = {}
-        for p in all_programs:
-            programs_by_channel.setdefault(p["channel_id"], []).append(p)
-
-        enriched_guide = []
-
-        # 3. For each physical channel, attach its full schedule and TMDB artwork
-        for physical_ch, override_data in mappings.items():
-            xml_id = override_data["xmltv_id"]
-            ch_programs = sorted(programs_by_channel.get(xml_id, []), key=lambda p: p["start"] or "")
-            xmltv_ch = xmltv_channels.get(xml_id, {})
-
-            # Enrich once per unique title — the cache makes this cheap after the first run
-            title_meta = {}
-            for prog in ch_programs:
-                title = prog["title"]
-                if title not in title_meta:
-                    title_meta[title] = await tmdb.search_tmdb_cached(db, title)
-
-            enriched_programs = []
-            for prog in ch_programs:
-                tmdb_meta = title_meta.get(prog["title"])
-                prog_data = {
-                    "title": prog["title"],
-                    "start": prog["start"],
-                    "stop": prog["stop"],
-                    "description": prog["description"],
-                    "episode": prog.get("episode"),
-                    "episode_title": prog.get("episode_title"),
-                    "flag": prog.get("flag"),
-                    "categories": prog.get("categories", []),
-                    "ratings": prog.get("ratings", []),
-                    "video_quality": prog.get("video_quality"),
-                    "audio_format": prog.get("audio_format"),
-                    "poster_url": None,
-                    "backdrop_url": None,
-                }
-                if tmdb_meta:
-                    raw_poster = override_data["custom_image"] if override_data["custom_image"] else tmdb_meta["poster_url"]
-                    # Route all artwork through the LAN image proxy so the TV never
-                    # needs internet access to load posters/backdrops.
-                    prog_data["poster_url"] = local_image_url(raw_poster, base)
-                    prog_data["backdrop_url"] = local_image_url(tmdb_meta["backdrop_url"], base)
-                enriched_programs.append(prog_data)
-
-            # Uploaded logo wins, then poster override, then the XMLTV icon.
-            logo = local_image_url(
-                override_data["custom_logo"] or override_data["custom_image"] or xmltv_ch.get("icon") or None,
-                base,
-            )
-
-            enriched_guide.append({
-                "physical_channel": physical_ch,
-                "xmltv_id": xml_id,
-                "name": override_data["custom_name"] or xmltv_ch.get("name") or physical_ch,
-                "logo_url": logo,
-                "xml_source": override_data["xml_source"],
-                "programs": enriched_programs
-            })
-
-        await db.commit()  # persist any new tmdb_cache rows written during enrichment
-        return enriched_guide
-    finally:
-        await db.close()
+        rendered = await request.app.state.guide_cache.get(lambda: xmltv_files(strict=True), base)
+    except (GuideUnavailable, XmltvLimitError, OSError, ET.ParseError, DefusedXmlException, ValueError) as error:
+        # Do not return a partial/empty successful guide when a source is unsafe
+        # or mid-update, because the TV would overwrite its offline cache.
+        print(f"Guide unavailable: {type(error).__name__}")
+        raise HTTPException(503, "Guide is temporarily unavailable", headers={"Retry-After": "10"}) from None
+    headers = {"Vary": "Accept-Encoding", "Cache-Control": "no-cache"}
+    if accepts_gzip(request.headers.get("accept-encoding", "")):
+        headers["Content-Encoding"] = "gzip"
+        body = rendered.gzip
+    else:
+        body = rendered.json
+    return Response(body, media_type="application/json", headers=headers)
