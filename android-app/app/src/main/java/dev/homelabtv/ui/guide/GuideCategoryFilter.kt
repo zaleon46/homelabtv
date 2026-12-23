@@ -43,7 +43,7 @@ internal fun visibleCategoryRange(
     return CategoryTimeRange(start, start + span)
 }
 
-/** Fixed look-ahead starts at the viewport's left edge and may cross a 24-hour render window. */
+/** Fixed look-ahead starts at the viewport's left edge and may cross the rendered window. */
 internal fun categorySearchRange(
     visible: CategoryTimeRange,
     scope: GuideCategoryScope,
@@ -74,6 +74,7 @@ internal fun channelMatchesCategory(
     query: CategoryTimeRange,
     category: ProgramGenre,
     index: GuideGenreIndex,
+    extraSlots: (() -> List<GuideSlot>)? = null,
     parseTime: (String?) -> Long?,
 ): Boolean {
     fun matches(slot: GuideSlot): Boolean =
@@ -81,7 +82,7 @@ internal fun channelMatchesCategory(
             index.genre(channel.displayName, slot.program) == category
     if (slots.any(::matches)) return true
     if (query.end <= windowEnd) return false
-    return buildSlots(channel.safePrograms, windowEnd, query.end, parseTime).any(::matches)
+    return (extraSlots?.invoke() ?: buildSlots(channel.safePrograms, windowEnd, query.end, parseTime)).any(::matches)
 }
 
 internal data class GuideCategoryMatch(val row: Int, val start: Long, val stop: Long)

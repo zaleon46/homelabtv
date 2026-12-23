@@ -69,6 +69,52 @@ class GuideGenreIndexTest {
     }
 
     @Test
+    fun `shared classification cache preserves station defaults and raw metadata`() {
+        val classifier = GuideGenreClassifier()
+        val listings = listOf(
+            program("Unknown Show", "Other", null),
+            program("Unknown Show", "Comedy", null),
+            program("Piensa Rápido", "Other", null),
+            program("Scrabble", "Sports", null),
+            program("To Be Announced", "Other", null),
+            program("All Women's Sports Network", "Information", null),
+            program("Court TV", "Other", null),
+            program("Jeopardy!", "Other", null).copy(flag = "News"),
+            program("Jeopardy!", "Other", null),
+            program("Sample", "Game/Quiz", null),
+            program("Sample", "Other", null).copy(title = null, categories = null),
+            program("Sample", "Other", null).copy(title = "", categories = emptyList()),
+        )
+        val stations = listOf("28.9 QVC", "Station A", "14.4 WIIW-LD4", "PBS Kids", "Court TV")
+        repeat(2) {
+            for (station in stations + stations.reversed()) {
+                val stationDefault = classifier.stationGenre(station)
+                for (listing in listings) {
+                    assertEquals(
+                        "$station / ${listing.title} / ${listing.flag}",
+                        classifyProgramGenre(listing.categories, listing.flag, listing.title, station),
+                        classifier.classify(listing, stationDefault),
+                    )
+                    assertEquals(normalizeGenreName(listing.title), classifier.normalizedTitle(listing.title))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `shared classifier does not share series consensus between stations`() {
+        val dramas = (1..4).map { program("Sample Series", "Drama", "Episode $it") }
+        val missingA = program("Sample Series", "Other", "Unknown A")
+        val missingB = program("Sample Series", "Other", "Unknown B")
+        val index = GuideGenreIndex.build(listOf(
+            channel("Station A", dramas + missingA),
+            channel("Station B", listOf(missingB)),
+        ))
+        assertEquals(ProgramGenre.DRAMA, index.genre("Station A", missingA))
+        assertEquals(ProgramGenre.OTHER, index.genre("Station B", missingB))
+    }
+
+    @Test
     fun `build can be used with no cache or a newly refreshed guide`() {
         val namaste = program("Namaste", "Sports", "Yoga")
         assertEquals(ProgramGenre.FACTUAL, GuideGenreIndex.EMPTY.genre("Station A", namaste))

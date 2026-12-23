@@ -243,12 +243,62 @@ fun classifyProgramGenre(
     title: String? = null,
     channelName: String? = null,
 ): ProgramGenre {
-    val tags = categories.orEmpty()
+    return classifyPreparedGenre(
+        categoryWords(categories), flag, title, normalizeGenreName(title), networkGenre(channelName),
+    ) { networkGenre(title) }
+}
+
+private fun categoryWords(categories: List<String>?): Set<String> =
+    categories.orEmpty()
         .flatMap { it.lowercase(Locale.US).split(CATEGORY_SEPARATOR) }
         .toSet()
+
+/**
+ * Reuse identical classification inputs across the entire guide build.
+ * Only the station's inferred genre can affect the classification, not its
+ * name by itself. Series consensus remains a separate per-station operation.
+ * All caches are temporary and discarded once the index is complete.
+ */
+internal class GuideGenreClassifier {
+    private data class Key(
+        val title: String?,
+        val categories: List<String>?,
+        val flag: String?,
+        val stationGenre: ProgramGenre?,
+    )
+
+    private val titles = mutableMapOf<String?, String>()
+    private val networks = mutableMapOf<String?, ProgramGenre?>()
+    private val tags = mutableMapOf<List<String>?, Set<String>>()
+    private val classifications = mutableMapOf<Key, ProgramGenre>()
+
+    fun normalizedTitle(title: String?): String =
+        titles.getOrPut(title) { normalizeGenreName(title) }
+
+    fun stationGenre(name: String?): ProgramGenre? {
+        // getOrPut would recompute a cached null (most stations).
+        if (!networks.containsKey(name)) networks[name] = networkGenre(name)
+        return networks[name]
+    }
+
+    fun classify(program: Program, stationDefault: ProgramGenre?): ProgramGenre =
+        classifications.getOrPut(Key(program.title, program.categories, program.flag, stationDefault)) {
+            classifyPreparedGenre(
+                tags.getOrPut(program.categories) { categoryWords(program.categories) },
+                program.flag, program.title, normalizedTitle(program.title), stationDefault,
+            ) { stationGenre(program.title) }
+        }
+}
+
+private fun classifyPreparedGenre(
+    tags: Set<String>,
+    flag: String?,
+    title: String?,
+    normalizedTitle: String,
+    stationGenre: ProgramGenre?,
+    titleNetworkGenre: () -> ProgramGenre?,
+): ProgramGenre {
     fun has(vararg words: String): Boolean = words.any { it in tags }
-    val normalizedTitle = normalizeGenreName(title)
-    val stationGenre = networkGenre(channelName)
     val titleOverride = TITLE_OVERRIDES[normalizedTitle]
 
     return when {
@@ -281,7 +331,7 @@ fun classifyProgramGenre(
         flag.equals("News", ignoreCase = true) -> ProgramGenre.NEWS
         normalizedTitle in GAME_SHOW_TITLES -> ProgramGenre.GAME_SHOW
         // Use network defaults only when more specific program data is absent.
-        else -> networkGenre(title) ?: stationGenre
+        else -> titleNetworkGenre() ?: stationGenre
             ?: if (has("entertainment")) ProgramGenre.ENTERTAINMENT else ProgramGenre.OTHER
     }
 }

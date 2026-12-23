@@ -57,7 +57,7 @@ internal fun guideJumpTime(anchor: Long, windowStart: Long, windowEnd: Long, dir
 }
 
 internal const val GUIDE_HALF_HOUR_MS = 30L * 60 * 1000
-internal const val GUIDE_VIEW_MS = 24L * 60 * 60 * 1000
+internal const val GUIDE_VIEW_MS = 8L * 60 * 60 * 1000
 
 internal data class GuideTimeRange(val start: Long, val end: Long) {
     val latestViewStart: Long get() = maxOf(start, end - GUIDE_VIEW_MS)
@@ -75,12 +75,12 @@ internal fun guideScheduleRange(now: Long, firstProgramStart: Long?, lastProgram
     return GuideTimeRange(first, last)
 }
 
-/** Keep the existing 24h view if possible, otherwise center a new view around the destination. */
+/** Keep the existing 8h view if possible, otherwise center a new view around the destination. */
 internal fun guideViewStartForTime(time: Long, viewStart: Long, range: GuideTimeRange): Long {
     val current = viewStart.coerceIn(range.start, range.latestViewStart)
     val end = minOf(current + GUIDE_VIEW_MS, range.end)
     if (time in current until end) return current
-    return (halfHourFloor(time) - TIME_JUMP_MS).coerceIn(range.start, range.latestViewStart)
+    return (halfHourFloor(time) - GUIDE_VIEW_MS / 2).coerceIn(range.start, range.latestViewStart)
 }
 
 internal data class GuideLiveEdgeDestination(

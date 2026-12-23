@@ -50,6 +50,7 @@ import coil.compose.AsyncImage
 import dev.homelabtv.data.BroadcastMediaInfo
 import dev.homelabtv.data.BroadcastStandard
 import dev.homelabtv.data.ChannelGuide
+import dev.homelabtv.data.GuideTimeIndex
 import dev.homelabtv.data.PhysicalChannel
 import dev.homelabtv.data.XmltvTime
 import dev.homelabtv.data.episodeLine
@@ -568,6 +569,7 @@ fun ZapperOverlay(
     showClock: Boolean = false,
     modifier: Modifier = Modifier,
     media: BroadcastMediaInfo = BroadcastMediaInfo.EMPTY,
+    timeIndex: GuideTimeIndex = GuideTimeIndex.EMPTY,
 ) {
     AnimatedVisibility(
         visible = visible && channel != null,
@@ -576,8 +578,8 @@ fun ZapperOverlay(
         modifier = modifier,
     ) {
         val now = System.currentTimeMillis()
-        val current = guide?.programAt(now)
-        val next = guide?.programAfter(now)
+        val current = guide?.programAt(now, timeIndex::parse)
+        val next = guide?.programAfter(now, timeIndex::parse)
         Box(
             Modifier.fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))

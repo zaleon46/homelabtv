@@ -19,16 +19,19 @@ object RetrofitClient {
     // server enriches new titles against TMDB — don't flag it offline for that.
     private val httpClient =
         OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(BoundedResponseInterceptor(MAX_GUIDE_BYTES))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.MINUTES)
             .callTimeout(6, TimeUnit.MINUTES)
             .build()
 
+    @Synchronized
     fun getInstance(baseUrl: String): HomelabApiService {
-        val url = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
+        val url = requireNotNull(guideBaseUrl(baseUrl)) { "Invalid guide server URL" }.toString()
         val cached = service
         if (cached == null || currentUrl != url) {
-            currentUrl = url
             service =
                 Retrofit.Builder()
                     .baseUrl(url)
@@ -36,6 +39,7 @@ object RetrofitClient {
                     .addConverterFactory(GsonConverterFactory.create())
                     .build()
                     .create(HomelabApiService::class.java)
+            currentUrl = url
         }
         return service!!
     }

@@ -369,9 +369,8 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
 
     // Guide number entry is deliberately separate from live tuning. The
     // preview still plays the original channel while the guide moves focus.
-    val guideChannels = remember(overlay, viewModel.physicalChannels, guideState.channels) {
-        if (overlay == Overlay.GUIDE) mergeGuide(viewModel.physicalChannels, guideState.channels)
-        else emptyList()
+    val guideChannels = remember(viewModel.physicalChannels, guideState.channels) {
+        mergeGuide(viewModel.physicalChannels, guideState.channels)
     }
     val guideNumbers = remember(guideChannels) { guideChannels.map { it.physical_channel } }
     var guideNumberEntry by remember { mutableStateOf("") }
@@ -450,7 +449,7 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
 
     val currentChannel = viewModel.currentChannel
     val currentMedia = playerState.broadcastMediaFor(currentChannel)
-    val currentGuide = guideState.channels.forChannel(currentChannel)
+    val currentGuide = remember(guideState.channels, currentChannel) { guideState.channels.forChannel(currentChannel) }
     val guideMetrics = viewModel.guideDensity.metrics
 
     Box(
@@ -739,12 +738,14 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
             showClock = zapperShowsClock,
             modifier = Modifier.align(Alignment.BottomCenter),
             media = currentMedia,
+            timeIndex = guideState.timeIndex,
         )
 
         if (showDetails && overlay == Overlay.NONE) {
             DetailsBanner(
                 channel = currentChannel,
                 guide = currentGuide,
+                timeIndex = guideState.timeIndex,
                 playerState = playerState,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -752,7 +753,7 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
 
         when (overlay) {
             Overlay.GUIDE ->
-                GuideScreen(
+                if (guideState.hasLoadedCache) GuideScreen(
                     channels = guideChannels,
                     channelJump = guideChannelJump,
                     categoryPickerOpen = guideCategoryPickerOpen,
@@ -768,6 +769,8 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                         if (!found) toast = "Channel $number not found"
                     },
                     genreIndex = guideState.genreIndex,
+                    timeIndex = guideState.timeIndex,
+                    scheduleIndex = guideState.scheduleIndex,
                     metrics = guideMetrics,
                     isOnline = guideState.isOnline,
                     initialChannelNumber = currentChannel?.displayNumber,
@@ -796,6 +799,7 @@ private fun HomelabApp(activity: MainActivity, viewModel: MainViewModel = viewMo
                     showBroadcastPreferences = overlay == Overlay.BROADCAST_PREFERENCE,
                     isOnline = guideState.isOnline,
                     lastUpdatedMillis = guideState.lastUpdatedMillis,
+                    hasCheckedServer = guideState.hasCheckedServer,
                     serverUrl = viewModel.serverUrl,
                     tunerInfo =
                         currentChannel?.let {

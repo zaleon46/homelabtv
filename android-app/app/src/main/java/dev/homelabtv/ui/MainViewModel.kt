@@ -28,6 +28,7 @@ import dev.homelabtv.data.normalizeChannelNumber
 import dev.homelabtv.data.preferredLineup
 import dev.homelabtv.ui.guide.GuideCategoryScope
 import dev.homelabtv.ui.guide.GuideDensity
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -117,14 +118,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val currentChannel: PhysicalChannel?
         get() = physicalChannels.getOrNull(currentChannelIndex)
 
+    private var refreshJob: Job? = null
+    private var refreshingUrl: String? = null
+
     init {
         scannedChannels = channelRepository.getPhysicalChannels()
         applyTunerPreference()
         viewModelScope.launch {
-            guideRepository.loadCache()
+            guideRepository.loadCache(serverUrl)
             while (true) {
-                refreshGuide()
-                delay(REFRESH_INTERVAL_MS)
+                val remaining = guideRepository.remainingRefreshDelay()
+                if (remaining > 0) {
+                    delay(remaining)
+                    continue
+                }
+                refreshNow()
+                refreshJob?.join()
+                // A cancelled request (e.g. editing the server address) must
+                // not spin in a tight loop.
+                if (guideRepository.remainingRefreshDelay() == 0L) delay(1_000)
             }
         }
         viewModelScope.launch {
@@ -139,11 +151,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshNow() {
-        viewModelScope.launch { refreshGuide() }
+        val url = serverUrl
+        if (refreshJob?.isActive == true && refreshingUrl == url) return
+        refreshJob?.cancel()
+        refreshingUrl = url
+        refreshJob = viewModelScope.launch { refreshGuide(url) }
     }
 
-    private suspend fun refreshGuide() {
-        val url = serverUrl
+    private suspend fun refreshGuide(url: String) {
         if (!guideRepository.refresh(url) || url != serverUrl) return
         // Only log after a successful live refresh, and only in debug builds.
         val flags = getApplication<Application>().applicationInfo.flags
@@ -222,6 +237,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateServerUrl(url: String) {
+        if (url == serverUrl) return
+        refreshJob?.cancel()
         serverUrl = url
         prefs.edit().putString("server_url", url).apply()
     }
@@ -369,7 +386,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         const val DEFAULT_SERVER_URL = ""
-        private const val REFRESH_INTERVAL_MS = 15L * 60 * 1000
         private const val STALE_REMINDER_MS = 5L * 60 * 1000
     }
 }

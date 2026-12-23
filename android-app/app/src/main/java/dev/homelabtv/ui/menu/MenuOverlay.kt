@@ -81,6 +81,7 @@ fun MenuOverlay(
     onRestartApp: () -> Unit,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
+    hasCheckedServer: Boolean = true,
 ) {
     val firstItem = remember { FocusRequester() }
     val broadcastItem = remember { FocusRequester() }
@@ -107,7 +108,7 @@ fun MenuOverlay(
                 Text("TV", color = JellyfinBlue, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(10.dp))
-            StatusPill(isOnline, lastUpdatedMillis)
+            StatusPill(isOnline, lastUpdatedMillis, hasCheckedServer = hasCheckedServer)
             Spacer(Modifier.height(32.dp))
 
             if (showBroadcastPreferences) {

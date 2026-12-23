@@ -138,4 +138,70 @@ class GuideModelsTest {
         assertEquals("Now Showing", guide.programAt(now)?.title)
         assertEquals("Up Next", guide.programAfter(now)?.title)
     }
+
+    @Test
+    fun `prepared guide index shares parsed timestamps across channels and banners`() {
+        val first = Program("First", "20260714120000 +0000", "20260714130000 +0000", null, null, null)
+        val next = Program("Next", "20260714130000 +0000", "20260714140000 +0000", null, null, null)
+        val invalid = Program("Bad", null, "bad time", null, null, null)
+        val channel = ChannelGuide("2.1", "test", "Test", null, listOf(first, next, invalid))
+        var parses = 0
+        val index = GuideTimeIndex.build(listOf(channel, channel.copy(physical_channel = "2.2"))) {
+            parses++
+            XmltvTime.parse(it)
+        }
+        repeat(5) {
+            val now = 1784030400000L + 10 * 60 * 1000L
+            assertEquals(first, channel.programAt(now, index::parse))
+            assertEquals(next, channel.programAfter(now, index::parse))
+            assertNull(index.parse("bad time"))
+            assertNull(index.parse(null))
+        }
+        assertEquals(5, parses)
+    }
+
+    @Test
+    fun `batch parser matches independent parsing across offsets and invalid input`() {
+        val previous = TimeZone.getDefault()
+        try {
+            for (zoneName in listOf("America/Chicago", "Pacific/Auckland", "UTC")) {
+                val zone = TimeZone.getTimeZone(zoneName)
+                TimeZone.setDefault(zone)
+                val batch = XmltvTime.batchParser(zone)
+                val values = listOf(
+                    null, "", "not a time", "20261222190000 -0600",
+                    "20261222190000 +0530", "20261222190000 GMT",
+                    "20261222190000 PST", "20261222190000",
+                    "20261222190000 unknown-zone", "20261222190000 +0000",
+                    " 20261222190000 -0600 ", "20260308023000",
+                    "20261101013000", "20240229120000", "20260230120000",
+                    "20261222190000", "20261222190000 +0000 trailing",
+                )
+                repeat(2) {
+                    for (value in values + values.reversed()) {
+                        assertEquals("$zoneName / $value", XmltvTime.parse(value), batch(value))
+                    }
+                }
+                val programs = values.map { Program("Test", it, it, null, null, null) }
+                val row = ChannelGuide("1.1", "test", "Test", null, programs)
+                val index = GuideTimeIndex.build(listOf(row))
+                for (value in values) assertEquals(XmltvTime.parse(value), index.parse(value))
+            }
+        } finally {
+            TimeZone.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun `prepared local timestamps respect timezone changes`() {
+        val value = "20260714120000"
+        val row = ChannelGuide("2.1", "test", "Test", null, listOf(Program("A", value, value, null, null, null)))
+        val index = GuideTimeIndex.build(listOf(row))
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Chicago"))
+            assertEquals(XmltvTime.parse(value), index.parse(value))
+        } finally {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        }
+    }
 }

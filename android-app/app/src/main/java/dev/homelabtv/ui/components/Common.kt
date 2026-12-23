@@ -86,7 +86,10 @@ fun FlagBadge(flag: String?, modifier: Modifier = Modifier) {
 
 /** Small "Server online" / "Offline · guide from 3h ago" chip. */
 @Composable
-fun StatusPill(isOnline: Boolean, lastUpdatedMillis: Long?, modifier: Modifier = Modifier) {
+fun StatusPill(
+    isOnline: Boolean, lastUpdatedMillis: Long?, modifier: Modifier = Modifier,
+    hasCheckedServer: Boolean = true,
+) {
     Row(
         modifier =
             modifier
@@ -104,6 +107,8 @@ fun StatusPill(isOnline: Boolean, lastUpdatedMillis: Long?, modifier: Modifier =
         val text =
             when {
                 isOnline -> "Server online"
+                !hasCheckedServer && lastUpdatedMillis != null -> "Cached guide · checking soon"
+                !hasCheckedServer -> "Checking server"
                 lastUpdatedMillis != null -> "Offline · guide from ${ageText(lastUpdatedMillis)}"
                 else -> "Offline · no guide data"
             }

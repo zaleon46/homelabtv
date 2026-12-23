@@ -40,6 +40,7 @@ import coil.compose.AsyncImage
 import dev.homelabtv.data.BroadcastMediaInfo
 import dev.homelabtv.data.BroadcastStandard
 import dev.homelabtv.data.ChannelGuide
+import dev.homelabtv.data.GuideTimeIndex
 import dev.homelabtv.data.PhysicalChannel
 import dev.homelabtv.data.Program
 import dev.homelabtv.data.XmltvTime
@@ -70,10 +71,11 @@ fun DetailsBanner(
     guide: ChannelGuide?,
     playerState: TvPlayerState,
     modifier: Modifier = Modifier,
+    timeIndex: GuideTimeIndex = GuideTimeIndex.EMPTY,
 ) {
     val now = System.currentTimeMillis()
-    val current = guide?.programAt(now)
-    val next = guide?.programAfter(now)
+    val current = guide?.programAt(now, timeIndex::parse)
+    val next = guide?.programAfter(now, timeIndex::parse)
     var tab by remember { mutableIntStateOf(0) }
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {

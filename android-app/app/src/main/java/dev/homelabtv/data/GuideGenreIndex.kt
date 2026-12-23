@@ -18,16 +18,15 @@ class GuideGenreIndex private constructor(
 
         fun build(channels: List<ChannelGuide>): GuideGenreIndex {
             val resolved = IdentityHashMap<Program, ProgramGenre>()
+            val classifier = GuideGenreClassifier()
             for (channel in channels) {
                 // Scope consensus to a single lineup entry. A title can denote
                 // different series, movies or formats on different stations.
                 val series = mutableMapOf<String, MutableList<Program>>()
+                val stationGenre = classifier.stationGenre(channel.displayName)
                 for (program in channel.safePrograms) {
-                    val genre = classifyProgramGenre(
-                        program.categories, program.flag, program.title, channel.displayName,
-                    )
-                    resolved[program] = genre
-                    val title = normalizeGenreName(program.title)
+                    resolved[program] = classifier.classify(program, stationGenre)
+                    val title = classifier.normalizedTitle(program.title)
                     if (!isGenericGenreTitle(title)) {
                         series.getOrPut(title) { mutableListOf() }.add(program)
                     }

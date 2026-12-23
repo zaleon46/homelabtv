@@ -98,7 +98,7 @@ class GuidePagingTest {
     }
 
     @Test
-    fun `changing views allows navigation through both 24 hour boundaries`() {
+    fun `changing views allows navigation through both rendered window boundaries`() {
         val hour = 60L * 60 * 1000
         val start = 50 * hour
         val range = GuideTimeRange(start, start + 72 * hour)
@@ -109,6 +109,19 @@ class GuidePagingTest {
         val nextView = guideViewStartForTime(after, initialView, range)
         org.junit.Assert.assertTrue(before in previousView until previousView + GUIDE_VIEW_MS)
         org.junit.Assert.assertTrue(after in nextView until nextView + GUIDE_VIEW_MS)
+    }
+
+    @Test
+    fun `short render view retains the twelve hour jump`() {
+        val hour = 60L * 60 * 1000
+        val start = 100 * hour
+        val range = GuideTimeRange(start, start + 7 * 24 * hour)
+        assertEquals(8 * hour, GUIDE_VIEW_MS)
+        val destination = guideJumpTime(start + hour, range.start, range.end, 1)
+        assertEquals(start + 13 * hour, destination)
+        val view = guideViewStartForTime(destination, start, range)
+        org.junit.Assert.assertTrue(destination in view until view + GUIDE_VIEW_MS)
+        org.junit.Assert.assertTrue(view > start)
     }
 
     @Test
@@ -133,11 +146,11 @@ class GuidePagingTest {
         val range = GuideTimeRange(90 * hour, 110 * hour)
         val now = 109 * hour
         assertEquals(
-            GuideLiveEdgeDestination(0, now, range.start, now),
+            GuideLiveEdgeDestination(0, now, range.latestViewStart, now),
             guideLiveEdgeDestination(1, false, now, range),
         )
         val expired = guideLiveEdgeDestination(1, true, 111 * hour, range)
         assertEquals(range.end - 1, expired?.time)
-        assertEquals(range.start, expired?.viewStart)
+        assertEquals(range.latestViewStart, expired?.viewStart)
     }
 }
